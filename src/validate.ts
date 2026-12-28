@@ -1,0 +1,223 @@
+import type { EditorialReview, Review } from "./contract.ts";
+import { reviewAdvice } from "./editorial.ts";
+import { readerIssues } from "./reader.ts";
+import { projectGuide } from "./projection.ts";
+import { checkCalendar } from "./calendar.ts";
+import { publicSource, publicTextIssues, safeText } from "./public.ts";
+
+import {
+  ruleContext,
+  clockText,
+  pricesMatch,
+  coversDates,
+  hasRange,
+  verifier,
+  closingEntry,
+  inNotice,
+  applies,
+  omittedEntry,
+  statedHours,
+} from "./evidence.ts";
+export { checkCommitments } from "./commitments.ts";
+
+export function checkGuide(review: Review) {
+  const { brief, research, draft } = review;
+  const issues = reviewAdvice(review);
+  if (brief.request && brief.request !== "guide")
+    issues.push("用户仅要求比较或答疑，请直接回答，不安排行程");
+  function index<T extends { id: string }>(rows: T[], label: string) {
+    const map = new Map(rows.map((item) => [item.id, item]));
+    if (rows.length !== map.size) issues.push(label + " ID 重复");
+    return map;
+  }
+  const sources = index(research.pages, "来源");
+  const activities = index(draft.activities, "活动");
+  const arrangements = index(draft.arrangements, "安排");
+  const fixed = index(brief.fixed, "保留项");
+  issues.push(...checkCalendar(brief));
+  if (brief.mode === "day" && brief.dates.length && draft.groups.length !== brief.dates.length)
+    issues.push("缺少约定日期");
+  for (const page of sources.values()) {
+    if (!publicSource(page.url) || !Number.isFinite(Date.parse(page.retrievedAt)))
+      issues.push(page.id + " 来源网址或读取时间无效");
+  }
+  const verify = verifier(sources, issues);
+  for (const activity of activities.values()) {
+    if (activity.features.includes("performance")) {
+      for (const title of (activity.name + " " + activity.summary).match(/《[^》]+》/gu) ?? []) {
+        if (!activity.facts.some((f) => f.kind === "standing" && f.quote.includes(title)))
+          issues.push(activity.id + " 轮换篇目应放在有日期依据的公告中");
+      }
+    }
+    for (const fact of activity.facts) {
+      verify(activity.id, fact.sourceId, fact);
+      if (sources.get(fact.sourceId)?.lookup === "experience" && fact.kind !== "background")
+        issues.push(activity.id + " 到访体验只作现场参考，规则请引用可靠发布方");
+      const cutoff = closingEntry(fact.quote);
+      if (
+        (fact.lastAdmission && (fact.kind !== "standing" || fact.lastAdmission !== cutoff)) ||
+        (closingEntry(fact.claim) && closingEntry(fact.claim) !== cutoff)
+      )
+        issues.push(activity.id + " 停止入场时间缺少依据");
+      if (fact.kind === "standing" && cutoff && closingEntry(fact.claim) !== cutoff)
+        issues.push(activity.id + " 请在规则说明中保留停止入场时间");
+      const h = fact.hours ?? (fact.kind === "standing" ? statedHours(fact.quote) : undefined);
+      if (h && omittedEntry(sources.get(fact.sourceId)?.text, fact.quote))
+        issues.push(activity.id + " 请保留同一时段紧邻的停止入场限制");
+      if (h && !hasRange(fact.quote, h)) issues.push(activity.id + " 常规开放时段缺少依据");
+    }
+  }
+
+  const kept = new Set<string>();
+  const sessions = new Map<string, string>();
+  for (const [i, group] of draft.groups.entries()) {
+    if (group.date !== brief.dates[i]) issues.push(group.id + " 日期与意图不符");
+    for (const id of group.pool) {
+      const a = arrangements.get(id);
+      if (!a) continue;
+      const activity = activities.get(a.activityId);
+      const req = a.fixedId ? fixed.get(a.fixedId) : undefined;
+      if (a.fixedId) {
+        if (
+          !req ||
+          !group.selected.includes(id) ||
+          (req.day !== undefined && req.day !== i + 1) ||
+          kept.has(a.fixedId) ||
+          (req.date && req.date !== group.date) ||
+          (!activity?.name.includes(req.name) &&
+            !a.announcement?.details.some(
+              (d) => d.claim.includes(req.name) && d.quote.includes(req.name),
+            ))
+        ) {
+          issues.push(id + " 已定事项的名称、日期或首选状态不符");
+        }
+        kept.add(a.fixedId);
+      }
+      if (
+        activity?.facts.some(
+          (f) =>
+            f.kind === "standing" &&
+            !applies(ruleContext(sources.get(f.sourceId), f.quote), group.date),
+        )
+      )
+        issues.push(id + " 常规规则有效期不覆盖本次安排");
+      const notice = a.announcement;
+      if (notice) {
+        // A single event can recur in a pool, but copying all of its evidence does
+        // not establish a second, distinct activity in that time slot.
+        if (a.session) {
+          const key = JSON.stringify([
+            notice.sourceId,
+            notice.quote,
+            notice.details.map((d) => d.quote).sort(),
+          ]);
+          const owner = sessions.get(key);
+          if (owner && owner !== a.activityId)
+            issues.push(id + " 不同活动不能照搬同一场次的全部依据，请引用各自的项目说明");
+          sessions.set(key, a.activityId);
+        }
+        verify(id, notice.sourceId, notice);
+        if (sources.get(notice.sourceId)?.lookup === "experience")
+          issues.push(id + " 到访体验不能代替正式公告");
+        if (
+          !group.date ||
+          group.date < notice.first ||
+          group.date > notice.last ||
+          !coversDates(notice)
+        )
+          issues.push(id + " 公告日期不适用于本安排或场次");
+        for (const detail of notice.details) {
+          verify(id, notice.sourceId, detail);
+          if (!inNotice(sources.get(notice.sourceId)?.text, notice, detail.quote))
+            issues.push(id + " 公告详情不属于所引日期和场次，请分清同页的不同项目");
+          for (const title of detail.claim.match(/《[^》]+》/gu) ?? []) {
+            if (JSON.stringify(activity)?.includes(title))
+              issues.push(id + " 当期篇目只能写入安排公告");
+          }
+        }
+      }
+      if (
+        a.session &&
+        (!notice || !hasRange(notice.quote, a.session) || a.session.start >= a.session.end)
+      )
+        issues.push(id + " 场次缺少对应公告依据或时间无效");
+    }
+  }
+  for (const id of fixed.keys()) if (!kept.has(id)) issues.push(id + " 保留项遗漏");
+  issues.push(...readerIssues(projectGuide(review), brief.limits));
+  if (!brief.fixed.every((f) => safeText(f.name)))
+    issues.push("已定事项含私人信息、链接或嵌入内容，需移除");
+  return [...new Set(issues)];
+}
+
+export function checkDocument(review: EditorialReview) {
+  const { draft, research, brief } = review;
+  if (!("decision" in draft)) return checkGuide({ ...review, draft });
+  const issues = publicTextIssues([draft, research.gaps, brief.fixed.map((f) => f.name)]);
+  const sources = new Map(research.pages.map((page) => [page.id, page]));
+  const verify = verifier(sources, issues);
+  if (
+    draft.decision === "comparison" &&
+    (brief.request !== "comparison" || draft.options.length < 2)
+  )
+    issues.push("比较答复需要明确的比较目标与不同选择");
+  if (draft.decision === "question" && brief.request !== "question")
+    issues.push("请按请求交付指南或比较建议");
+  for (const fixed of brief.fixed)
+    if (
+      !JSON.stringify(draft.options.map((o) => [o.name, o.tradeoff, o.condition])).includes(
+        fixed.name,
+      )
+    )
+      issues.push(fixed.id + " 请说明已定事项对判断的影响");
+  if (new Set(draft.options.map((o) => o.name.trim().toLowerCase())).size !== draft.options.length)
+    issues.push("选项需要可区分的名称");
+  for (const [index, option] of draft.options.entries()) {
+    const label = "第" + (index + 1) + "项";
+    for (const fact of option.facts) {
+      const page = sources.get(fact.sourceId);
+      if (!page || !publicSource(page.url) || !Number.isFinite(Date.parse(page.retrievedAt)))
+        issues.push(fact.sourceId + " 来源网址或读取时间无效");
+      if (
+        page?.lookup === "experience" &&
+        /开放时间|停止入场|票价|预约规则|入场费|每人\s*\d+/.test(fact.claim)
+      )
+        issues.push(label + " 规则请引用可靠发布方");
+      verify(label, fact.sourceId, fact);
+    }
+  }
+  // A conclusion may repeat a supported condition. Arrival estimates and preparation
+  // margins are advice, and need not appear in the external source.
+  const { options } = draft;
+  const checkStatement = (text: string, owners: typeof options) => {
+    for (const part of text.split(/[。；，,;\n]/u)) {
+      const named = options.filter((o) => part.includes(o.name));
+      const facts = (named.length ? named : owners).flatMap((o) => o.facts);
+      const relevant = facts.filter(
+        (f) => !brief.dates.length || brief.dates.some((date) => applies(f.quote, date)),
+      );
+      const cutoff = closingEntry(part);
+      if (cutoff && !relevant.some((f) => closingEntry(f.quote) === cutoff))
+        issues.push("停止入场时刻需对应适用的规则原文");
+      if (!pricesMatch(part, relevant.map((f) => f.quote).join("。")))
+        issues.push("费用须有对应金额和单位的引文");
+      const time = clockText(part);
+      if (
+        /(?:营业|开放|闭馆|闭园|开场|开馆|关门)(?:时间)?(?:为|至|是|:)?\s*\d\d:\d\d|\d\d:\d\d\s*(?:闭馆|闭园|关门|开馆|开场)/u.test(
+          time,
+        )
+      ) {
+        for (const value of time.match(/\d\d:\d\d/gu) ?? []) {
+          if (!relevant.some((f) => clockText(f.quote).includes(value)))
+            issues.push("正式时刻 " + value + " 缺少对应的适用依据");
+        }
+      }
+    }
+  };
+  for (const option of options) {
+    for (const field of [option.name, option.tradeoff, option.condition])
+      checkStatement(field, [option]);
+  }
+  for (const text of [draft.title, draft.conclusion, draft.next]) checkStatement(text, options);
+  return [...new Set(issues)];
+}

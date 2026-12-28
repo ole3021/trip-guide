@@ -1,0 +1,298 @@
+import { readerIssues } from "./reader.ts";
+import { pointSchema, type Point } from "./gazetteer.ts";
+import { z } from "zod";
+
+export const text = z.string().trim().min(1);
+const id = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/);
+const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+const window = z.strictObject({ start: time, end: time });
+const minutes = z.int().min(0).max(1440);
+const date = z.iso.date();
+const day = z.int().positive();
+const mode = z.enum(["day", "area", "free"]);
+
+export const requestIndex = z
+  .array(
+    z.strictObject({
+      id,
+      quote: text.describe("原输入或附件的一段连续原文"),
+      open: z.boolean().describe("尚未决定且不同方向会实质影响交付的委托"),
+    }),
+  )
+  .min(1)
+  .refine((rows) => new Set(rows.map((r) => r.id)).size === rows.length, "每项委托需要独立标识");
+
+export const choiceSchema = z.strictObject({
+  question: text.max(100),
+  options: z
+    .array(text.max(120))
+    .min(2)
+    .max(4)
+    .refine((items) => new Set(items).size === items.length, "给出不同的取舍"),
+});
+
+export const needsSchema = z
+  .array(
+    z.strictObject({
+      id,
+      actor: text.describe("受影响的人和适用范围，不写身份信息"),
+      origin: z.enum(["prompt", "notes", "clarify", "decide", "refine"]),
+      quote: text.describe("从 origin 逐字摘取连续原话，选项序号取用户回答"),
+      task: z.enum([
+        "experience",
+        "answer",
+        "fixed",
+        "support",
+        "constraint",
+        "background",
+        "excluded",
+      ]),
+      expectation: text.describe("当前有效决定与完成条件，结合当时展示的选项解释序号和组合"),
+      choice: choiceSchema.optional(),
+      fixedId: id.optional(),
+      query: text.max(160).optional().describe("改变此项取舍的一条公开查询，无需检索时省略"),
+    }),
+  )
+  .min(1);
+export type Need = z.infer<typeof needsSchema>[number];
+
+export const briefSchema = z.strictObject({
+  needs: needsSchema.optional(),
+  purpose: text,
+  flexible: text,
+  mode,
+  request: z.enum(["guide", "comparison", "question"]).optional(),
+  dates: z.array(date),
+  dayCount: day.optional().describe("仅按天且日期未定时填写总天数，dates 留空"),
+  fixed: z.array(
+    z.strictObject({
+      id,
+      name: text,
+      evidence: text.describe("原输入或回答中的连续原句，供本地核对"),
+      date: date.optional(),
+      day: day.optional().describe("仅按天且日期未定时使用，从 1 起"),
+      window: window.optional(),
+      entryTime: time.optional().describe("原文只给一个入场时刻时填写，不能推定结束时刻"),
+      reserved: z.boolean(),
+    }),
+  ),
+  limits: z.array(
+    z.strictObject({
+      date: date.optional().describe("有日历时按日期"),
+      day: day.optional().describe("按天且日期未定时，从 1 起。每天都适用的限制可省略 day"),
+      available: window.optional(),
+      maxMinutes: minutes
+        .min(1)
+        .optional()
+        .describe("用户明确的整段可用分钟，含移动时间，无须虚构起止时刻"),
+      maxWalkingMinutes: minutes.optional(),
+    }),
+  ),
+  overview: text.max(160).describe("仅公开地名、时令、节庆展览和年份"),
+  experience: z.array(text.max(160)).max(2).optional(),
+  focus: z
+    .array(text.max(160))
+    .min(2)
+    .max(6)
+    .describe("按重要性排序，每条只查一个对象的一项条件，关键词要短"),
+});
+export type Brief = z.infer<typeof briefSchema>;
+
+const note = z.strictObject({ label: text, body: text });
+export const featureLabels = {
+  relax: "休憩",
+  food: "美食",
+  tea: "品茶",
+  coffee: "咖啡",
+  photography: "摄影",
+  scenery: "赏景",
+  stroll: "漫步",
+  hiking: "徒步",
+  exhibition: "看展",
+  performance: "演出",
+  heritage: "访古",
+  festival: "节庆",
+  boat: "游船",
+  market: "市集",
+  craft: "手作",
+  interactive: "互动",
+} as const;
+export type Feature = keyof typeof featureLabels;
+const feature = z.enum(Object.keys(featureLabels) as Feature[]);
+const unique = (ids: string[]) => ids.length === new Set(ids).size;
+const quote = text.min(6).max(350).describe("read 原文连续短摘，交付前移除");
+const detail = z.strictObject({ claim: text, quote });
+const announcement = z.strictObject({
+  sourceId: id,
+  first: date,
+  last: date,
+  quote: quote.describe("同一公告中的完整起止日期和场次时间"),
+  details: z.array(detail).min(1),
+  caveat: text,
+});
+const proof = detail.extend({
+  sourceId: id,
+  kind: z.enum(["standing", "historical", "background"]),
+  lastAdmission: time.optional().describe("停止入场的时刻，原文须明确区分闭馆与入场"),
+  hours: window.optional().describe("常规开放区间，须见于本条引文"),
+});
+// Model replies may include obsolete numeric guesses. Only Code can supply a map point.
+const place = z.object({
+  id,
+  name: text,
+  city: text.optional(),
+  reference: z.strictObject({ landmark: text, region: z.enum(["mainland", "other"]) }).optional(),
+  area: text,
+  location: text,
+});
+const activity = z.strictObject({
+  id,
+  placeId: id.optional(),
+  name: text,
+  summary: text.max(160),
+  features: z.array(feature).min(1).max(3).refine(unique, "特点重复").meta({ uniqueItems: true }),
+  why: text,
+  how: text,
+  notes: z.array(note).min(1),
+  facts: z.array(proof),
+  risks: z.array(text).describe("读者需考虑的限制，简短描述"),
+  check: text.describe(
+    "只留影响选择的一项待核条件或到场判断，突出改变决定的前提。不要例行要求询问工作人员",
+  ),
+});
+const arrangement = z.strictObject({
+  id,
+  activityId: id,
+  idea: text,
+  suggested: window.optional(),
+  session: window.optional(),
+  announcement: announcement.optional(),
+  fixedId: id.optional(),
+  durationMinutes: minutes.min(1),
+  walkingMinutes: minutes,
+  transferMinutes: minutes,
+  returnReason: text.min(8).optional(),
+  pending: text.optional().describe("仅限核实关键参加条件后才可考虑的候选，说明前提"),
+  alternatives: z
+    .array(id)
+    .min(1)
+    .refine(unique, "备选重复")
+    .meta({ uniqueItems: true })
+    .optional(),
+});
+const group = z.strictObject({
+  id,
+  title: text,
+  date: date.optional(),
+  advice: text,
+  unordered: z.boolean().optional(),
+  pool: z.array(id).min(1),
+  selected: z.array(id),
+});
+export const draftSchema = z.strictObject({
+  title: text,
+  intro: text,
+  preparation: z.array(note),
+  places: z.array(place),
+  activities: z.array(activity).min(1),
+  arrangements: z.array(arrangement).min(1),
+  groups: z.array(group).min(1),
+});
+export type Draft = z.infer<typeof draftSchema>;
+export type Page = {
+  id: string;
+  url: string;
+  lookup?: "overview" | "reference" | "experience";
+  publishedAt?: string;
+  retrievedAt: string;
+  truncated: boolean;
+  text: string;
+};
+export type Research = {
+  pages: Page[];
+  gaps: string[];
+  diagnostics?: string[];
+  sourceCount?: number;
+  checks?: {
+    query: string;
+    status: "deferred" | "unavailable" | "failed" | "no_page" | "read";
+    sourceIds: string[];
+  }[];
+  requests?: number;
+  unavailable?: boolean;
+};
+export type Review = {
+  brief: Brief;
+  research: Research;
+  draft: Draft;
+  points?: Record<string, Point>;
+  words?: string[];
+  notes?: string[];
+  topics?: string[];
+};
+
+// The reader receives references and display facts, never research text or the user's evidence.
+const guideShape = draftSchema.extend({
+  schemaVersion: z.literal(3),
+  dayCount: day.optional(),
+  places: z.array(
+    place.omit({ reference: true }).strict().extend({ point: pointSchema.optional() }),
+  ),
+  version: z.string().regex(/^[a-f0-9]{64}$/),
+  mode,
+  example: z.boolean(),
+  availability: z.literal("unknown"),
+  groups: z.array(group.extend({ unordered: z.boolean() })).min(1),
+  activities: z.array(activity.extend({ facts: z.array(proof.omit({ quote: true })) })).min(1),
+  arrangements: z
+    .array(
+      arrangement.omit({ fixedId: true }).extend({
+        announcement: announcement
+          .omit({ quote: true })
+          .extend({
+            details: z.array(detail.omit({ quote: true })).min(1),
+          })
+          .optional(),
+        retained: z.boolean(),
+        fixedWindow: window.optional(),
+        entryTime: time.optional(),
+        booking: z
+          .strictObject({ basis: z.enum(["user", "simulated"]), window: window.optional() })
+          .optional(),
+      }),
+    )
+    .min(1),
+  sources: z.array(
+    z.strictObject({
+      id,
+      url: z.httpUrl(),
+      retrievedAt: z.iso.datetime({ offset: true }),
+      truncated: z.boolean(),
+    }),
+  ),
+  gaps: z.array(text),
+});
+export type Guide = z.infer<typeof guideShape>;
+export const guideSchema = guideShape.superRefine((guide, ctx) => {
+  for (const message of readerIssues(guide)) ctx.addIssue({ code: "custom", message });
+});
+
+// A decision has no route or reader state. Delivery keeps the route format separate.
+export const decisionSchema = z.strictObject({
+  decision: z.enum(["comparison", "question", "infeasible"]),
+  title: text,
+  conclusion: text,
+  options: z
+    .array(
+      z.strictObject({
+        name: text,
+        tradeoff: text,
+        condition: text,
+        facts: z.array(detail.extend({ sourceId: id })),
+      }),
+    )
+    .min(1),
+  next: text,
+});
+export type Decision = z.infer<typeof decisionSchema>;
+export type EditorialReview = Omit<Review, "draft"> & { draft: Draft | Decision };

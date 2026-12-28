@@ -1,0 +1,256 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { publicSource, readRequest, researchTrip } from "../src/research.ts";
+import { suzhou } from "../src/suzhou.ts";
+
+test("notes alone, combined request and privacy filtering", async () => {
+  const fs = {
+    async read() {
+      return "保留苏博，订单号 ABC123。\n看看平江路";
+    },
+  };
+  const notes = await readRequest({ files: ["/notes.md"] }, fs);
+  assert.match(notes.notes[0]!, /保留苏博/);
+  assert.doesNotMatch(JSON.stringify(notes), /ABC123/);
+  assert.deepEqual(
+    (await readRequest({ prompt: "想慢一点", files: ["/a.txt"] }, fs)).notes,
+    notes.notes,
+  );
+  await assert.rejects(readRequest({}, fs), /描述/);
+  await assert.rejects(readRequest({ files: ["/b.pdf"] }, fs), /支持/);
+});
+
+test("public links exclude credentials, private addresses and tokens", () => {
+  for (const url of [
+    "http://localhost/a",
+    "http://127.0.0.1",
+    "file:///etc",
+    "https://me@example.com/test",
+    "https://example.com/?token=secret",
+  ]) {
+    assert.equal(publicSource(url), false);
+  }
+  assert.ok(publicSource(suzhou.research.pages[0]!.url));
+});
+
+test("search first, read once per URL, store original pages locally and never trust snippets", async () => {
+  const calls: string[] = [];
+  const original: unknown[] = [];
+  const received = "2026-12-28T03:02:00Z";
+  const research = await researchTrip(suzhou.brief, {
+    signal: new AbortController().signal,
+    storage: {
+      async set(_, value) {
+        original.push(value);
+      },
+    },
+    web: {
+      async search({ query }) {
+        calls.push(query);
+        return {
+          status: "ok",
+          retrievedAt: received,
+          results: [
+            { url: "https://example.org/a", snippet: "保证有票", title: "A" },
+            { url: "https://example.org/b", snippet: "保证有票", title: "B" },
+          ],
+        };
+      },
+      async read({ url }) {
+        calls.push(url);
+        if (url.endsWith("/b")) return { status: "timed_out" };
+        return { status: "ok", url, text: "只在现场购票", retrievedAt: received, truncated: true };
+      },
+    },
+  });
+  assert.deepEqual(calls, [
+    suzhou.brief.overview,
+    ...suzhou.brief.focus,
+    "https://example.org/a",
+    "https://example.org/b",
+  ]);
+  assert.equal(research.pages.length, 1);
+  assert.equal(research.pages[0]!.text, "只在现场购票");
+  assert.equal(original.length, 1);
+  assert.doesNotMatch(JSON.stringify(research), /保证有票/);
+  assert.match(research.diagnostics![0]!, /timed_out/);
+  assert.deepEqual(research.gaps, []);
+});
+
+test("unconfigured web and unsafe queries explicitly degrade, cancellation propagates", async () => {
+  const controller = new AbortController();
+  const brief = { ...suzhou.brief, overview: "我家在私人地址" };
+  const context = {
+    signal: controller.signal,
+    storage: {
+      async set() {
+        assert.fail();
+      },
+    },
+    web: {
+      async search({ query }: { query: string }) {
+        assert.equal(query, brief.focus[0]);
+        return { status: "not_configured" as const };
+      },
+      async read() {
+        return assert.fail();
+      },
+    },
+  };
+  const result = await researchTrip(brief, context);
+  assert.deepEqual(result.pages, []);
+  assert.match(result.diagnostics![0]!, /已跳过/);
+  assert.match(result.gaps.join("\n"), /未配置网页检索/);
+  controller.abort();
+  await assert.rejects(researchTrip(brief, context), /abort/i);
+});
+
+test("the second pass follows the chosen alternative, keeps source IDs and skips repeated pages", async () => {
+  const calls: string[] = [];
+  const saved: string[] = [];
+  const retrievedAt = "2026-12-28T03:10:00Z";
+  const input = { overview: "苏州当季", focus: ["雨天看展", "独立茶馆"] };
+  const host = {
+    signal: new AbortController().signal,
+    storage: {
+      async set(key: string) {
+        saved.push(key);
+      },
+    },
+    web: {
+      async search({ query }: { query: string }) {
+        calls.push(query);
+        const paths = query === input.overview ? ["a"] : query === "雨天看展" ? ["a", "b"] : ["c"];
+        return {
+          status: "ok" as const,
+          retrievedAt,
+          results: paths.map((path) => ({
+            url: "https://example.org/" + path,
+            title: path,
+            snippet: "不使用的摘要",
+          })),
+        };
+      },
+      async read({ url }: { url: string }) {
+        calls.push(url.split("/").pop()!);
+        return {
+          status: "ok" as const,
+          url,
+          retrievedAt,
+          text: "仅以场馆公告为准",
+          truncated: false,
+        };
+      },
+    },
+  };
+  const initial = await researchTrip({ ...input, focus: [] }, host);
+  const deep = await researchTrip(input, host, initial);
+  assert.deepEqual(calls, ["苏州当季", "a", "雨天看展", "独立茶馆", "b", "c"]);
+  assert.deepEqual(saved, ["source-s1", "source-s2", "source-s3"]);
+  assert.equal(initial.pages.length, 1);
+  assert.equal(deep.pages.length, 3);
+  assert.equal(deep.pages[0]?.url, initial.pages[0]?.url);
+});
+
+test("privacy control survives redaction in the same clause", async () => {
+  const request = await readRequest(
+    { prompt: "/private 订单号 SECRET。以后喝茶都喜欢安静。" },
+    {
+      async read() {
+        throw Error("unexpected read");
+      },
+    },
+  );
+  assert.match(request.prompt, /^\/private /);
+  assert.doesNotMatch(request.prompt, /SECRET/);
+});
+
+test("changing destination and following up keeps retired source IDs reserved", async () => {
+  const keys = new Set<string>();
+  const ctx = {
+    signal: new AbortController().signal,
+    storage: {
+      async set(key: string) {
+        assert.ok(!keys.has(key), key);
+        keys.add(key);
+      },
+    },
+    web: {
+      async search({ query }: { query: string }) {
+        return {
+          status: "ok" as const,
+          retrievedAt: "2027-01-01T00:00:00Z",
+          results: [1, 2].map((n) => ({
+            title: query,
+            url: "https://example.org/" + query + n,
+            snippet: "",
+          })),
+        };
+      },
+      async read({ url }: { url: string }) {
+        return {
+          url,
+          status: "ok" as const,
+          retrievedAt: "2027-01-01T00:00:00Z",
+          truncated: false,
+          text: "公开资料",
+        };
+      },
+    },
+  };
+  const initial = await researchTrip({ overview: "one", focus: [], experience: ["old"] }, ctx);
+  const changed = await researchTrip(
+    { overview: "two", focus: ["a", "b", "c", "d", "e", "f"], experience: ["field", "local"] },
+    ctx,
+    initial,
+    true,
+    3,
+  );
+  const result = await researchTrip({ overview: "", focus: ["more"] }, ctx, changed);
+  assert.equal(result.requests, 20);
+  assert.deepEqual(
+    result.pages.map((p) => p.id),
+    Array.from({ length: 9 }, (_, i) => "s" + (i + 3)),
+  );
+  assert.ok(result.checks?.some((c) => c.status === "deferred"));
+  assert.ok(result.checks?.every((c) => !["one", "old"].includes(c.query)));
+  assert.ok(result.checks?.filter((c) => c.status === "read").every((c) => c.sourceIds.length > 0));
+});
+
+test("reserve first checks for each delegated decision and account for overflow", async () => {
+  const priority = Array.from({ length: 7 }, (_, i) => "venue " + i);
+  const calls: string[] = [];
+  const outcome = await researchTrip(
+    {
+      overview: "region",
+      priority,
+      focus: [...priority, "extra"],
+      experience: ["field", "visitor"],
+    },
+    {
+      web: {
+        async search({ query }) {
+          calls.push(query);
+          return { status: "ok", retrievedAt: "2026-06-01T00:00:00Z", results: [] };
+        },
+        async read() {
+          assert.fail("no results");
+        },
+      },
+      signal: new AbortController().signal,
+      storage: {
+        async set() {
+          assert.fail("no pages");
+        },
+      },
+    },
+    { pages: [], requests: 4, gaps: [] },
+    false,
+    3,
+  );
+  assert.deepEqual(calls, priority.slice(0, 6));
+  assert.deepEqual(
+    outcome.checks?.filter((c) => c.status === "deferred").map((c) => c.query),
+    ["venue 6", "field", "visitor", "extra"],
+  );
+});
