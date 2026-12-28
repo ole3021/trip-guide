@@ -3,30 +3,30 @@ import { publicSource, safeText } from "./research.ts";
 
 const normal = (s: string) => s.replace(/\s+/gu, "");
 const minutes = (s: string) => Number(s.slice(0, 2)) * 60 + Number(s.slice(3));
-// Compare complete dates. A June 1 visit cannot use a June 10 announcement.
-function hasSession(
-  quote: string,
-  session: NonNullable<Review["draft"]["arrangements"][number]["session"]>,
-) {
-  const { first, last, start, end } = session;
-  const normalized = normal(quote)
-    .replaceAll("：", ":")
-    .replace(/(\d{4})[年/.-](\d{1,2})[月/.-](\d{1,2})日?/g, (_, year, month, day) =>
-      [year, month.padStart(2, "0"), day.padStart(2, "0")].join("-"),
-    )
-    .replace(
-      /(\d{1,2})月(\d{1,2})日/g,
-      (_, month, day) => month.padStart(2, "0") + "-" + day.padStart(2, "0"),
-    )
-    .replace(/(?<!\d)(\d):/g, "0$1:");
-  const at = normalized.indexOf(first);
-  if (at < 0 || !normalized.includes(start) || !normalized.includes(end)) return false;
-  if (first === last) return true;
-  const rest = normalized.slice(at + first.length).replace(/^(至|到|–|—|~|～|-)/, "");
-  return (
-    rest.startsWith(last) || (first.slice(0, 4) === last.slice(0, 4) && rest.startsWith(last.slice(5)))
+type Arrangement = Review["draft"]["arrangements"][number];
+type Window = NonNullable<Arrangement["session"]>;
+
+function hasRange(quote: string, window: Window) {
+  const times = quote.replaceAll("：", ":").replace(/(?<!\d)(\d):/g, "0$1:");
+  return new RegExp(`(?<!\\d)${window.start}\\s*(?:[-–—~～到至]|to)\\s*${window.end}(?!\\d)`).test(
+    times,
   );
 }
+
+// Match one date or a complete range, including a second date without a repeated year.
+function coversDates({ quote, first, last }: NonNullable<Arrangement["announcement"]>) {
+  const interval =
+    /(?<!\d)(\d{4})[年/.-](\d{1,2})[月/.-](\d{1,2})(?:日|(?!\d))(?:\s*(?:[-–—~～到至]|to)\s*(?:(\d{4})[年/.-])?(\d{1,2})[月/.-](\d{1,2})(?:日|(?!\d)))?/u;
+  const match = interval.exec(quote);
+  if (!match) return false;
+  const [, year, month, day, lastYear, lastMonth, lastDay] = match;
+  const iso = (y: string, m: string, d: string) =>
+    [y, m.padStart(2, "0"), d.padStart(2, "0")].join("-");
+  const from = iso(year!, month!, day!);
+  return first === from && last === (lastDay ? iso(lastYear ?? year!, lastMonth!, lastDay) : from);
+}
+
+const numbers = (s: string) => (s.match(/\d+(?:\.\d+)?/gu) ?? []).map(Number);
 
 export function checkCommitments(brief: Brief, statements: string[]) {
   const issues: string[] = [];
@@ -48,20 +48,12 @@ export function checkCommitments(brief: Brief, statements: string[]) {
     if (fixed.reserved && !normal(fixed.evidence).includes(normal(fixed.name))) {
       issues.push(fixed.id + " 预约项目名不在用户原句中");
     }
-    if (
-      fixed.reserved &&
-      fixed.window &&
-      ![fixed.window.start, fixed.window.end].every((t) =>
-        fixed.evidence
-          .replace(/：/g, ":")
-          .replace(/(?<!\d)(\d):/g, "0$1:")
-          .includes(t),
-      )
-    ) {
+    if (fixed.reserved && fixed.window && !hasRange(fixed.evidence, fixed.window)) {
       issues.push(fixed.id + " 预约时段缺少用户依据，只能建议游玩时间");
     }
     if (fixed.window && fixed.window.start >= fixed.window.end) issues.push(fixed.id + " 时段无效");
-    if (fixed.date && !brief.dates.includes(fixed.date)) issues.push(fixed.id + " 日期超出旅行范围");
+    if (fixed.date && !brief.dates.includes(fixed.date))
+      issues.push(fixed.id + " 日期超出旅行范围");
   }
   return [...new Set(issues)];
 }
@@ -112,25 +104,44 @@ export function checkGuide({ brief, research, draft }: Review) {
       }
     }
   }
+  function verify(
+    id: string,
+    sourceId: string,
+    { quote, claim }: { quote: string; claim?: string },
+  ) {
+    const page = sources.get(sourceId);
+    const excerpt = normal(quote);
+    const body = page && normal(page.text);
+    const at = body?.indexOf(excerpt) ?? -1;
+    if (
+      at < 0 ||
+      (/^\d/.test(excerpt) && /\d/.test(body?.[at - 1] ?? "")) ||
+      (/\d$/.test(excerpt) && /\d/.test(body?.[at + excerpt.length] ?? ""))
+    )
+      issues.push(id + " 的依据缺失或引文与原文不符");
+    if (!claim) return;
+    const evidence = numbers(quote);
+    if (numbers(claim).some((n) => !evidence.includes(n)))
+      issues.push(id + " 声称的数字未见本条引文");
+    for (const title of claim.match(/《[^》]+》/gu) ?? []) {
+      if (!quote.includes(title)) issues.push(id + " 篇目未见本条引文");
+    }
+  }
+  const hours = new Map<string, Window>();
   for (const activity of activities.values()) {
     if (activity.placeId && !places.has(activity.placeId)) issues.push(activity.id + " 地点不存在");
     for (const fact of activity.facts) {
-      const page = sources.get(fact.sourceId);
-      if (!page || !normal(page.text).includes(normal(fact.quote))) {
-        issues.push(activity.id + " 的依据缺失或引文与原文不符");
-      }
-      const numbers = fact.claim.match(/\d+/g) ?? [];
-      if (numbers.some((n) => !page?.text.includes(n))) issues.push(activity.id + " 声称的数字未见原文");
-      if (
-        fact.kind === "announced" &&
-        !activity.facts.some(
-          (f) =>
-            f.kind === "announced" &&
-            f.sourceId === fact.sourceId &&
-            brief.dates.some((d) => f.quote.includes(d.slice(0, 4))),
+      verify(activity.id, fact.sourceId, fact);
+      const h = fact.hours;
+      if (h) {
+        if (
+          fact.kind !== "standing" ||
+          hours.has(activity.id) ||
+          h.start >= h.end ||
+          !hasRange(fact.quote, h)
         )
-      ) {
-        issues.push(activity.id + " 公告缺少目标年份，往年活动只能作背景");
+          issues.push(activity.id + " 常规开放时段重复、无效或缺少依据");
+        hours.set(activity.id, h);
       }
     }
   }
@@ -144,7 +155,6 @@ export function checkGuide({ brief, research, draft }: Review) {
   for (const [i, group] of draft.groups.entries()) {
     if (group.date !== brief.dates[i]) issues.push(group.id + " 日期与意图不符");
     const limits = brief.limits.find((limit) => limit.date === group.date);
-    const free = brief.mode === "free" || !!group.unordered;
     const selected = new Set(group.selected);
     if (
       selected.size !== group.selected.length ||
@@ -152,6 +162,23 @@ export function checkGuide({ brief, research, draft }: Review) {
     ) {
       issues.push(group.id + " 首选重复或跨组");
     }
+    // Compare one pair at a time. Reader edits do not trigger route or schedule changes.
+    const bounds = (a: Arrangement) => {
+      const open = hours.get(a.activityId);
+      const slot = a.suggested ?? a.session;
+      const admission = a.fixedId ? fixed.get(a.fixedId)?.window : undefined;
+      const start = Math.max(
+        minutes(limits?.available?.start ?? "00:00"),
+        minutes(open?.start ?? "00:00"),
+        minutes(slot?.start ?? admission?.start ?? "00:00"),
+      );
+      const end = Math.min(
+        limits?.available ? minutes(limits.available.end) : 1440,
+        open ? minutes(open.end) : 1440,
+        slot ? minutes(slot.end) : admission ? minutes(admission.end) + a.durationMinutes : 1440,
+      );
+      return { start, end };
+    };
     for (const id of group.pool) {
       const a = arrangements.get(id);
       if (!a || used.has(id)) {
@@ -174,38 +201,68 @@ export function checkGuide({ brief, research, draft }: Review) {
         }
         kept.add(a.fixedId);
       }
-      if (!dated && (a.suggested || a.session || req?.window))
+      if (!dated && (a.suggested || a.session || a.announcement || req?.window))
         issues.push(id + " 无日期清单不应编造时段");
       if (a.suggested && a.suggested.start >= a.suggested.end) issues.push(id + " 建议时段无效");
-      if (free && a.suggested) issues.push(id + " 自由清单不应强排建议时段");
       if (a.suggested && minutes(a.suggested.end) - minutes(a.suggested.start) < a.durationMinutes)
         issues.push(id + " 建议时长不够完成体验");
-      if (a.session) {
-        const s = a.session;
-        const proof = activity?.facts.some(
-          (f) => f.sourceId === s.sourceId && f.kind === "announced" && hasSession(f.quote, s),
-        );
-        if (!proof || !group.date || group.date < s.first || group.date > s.last || s.start >= s.end) {
-          issues.push(id + " 场次未获该活动公告或日期支持");
+      const notice = a.announcement;
+      if (notice) {
+        verify(id, notice.sourceId, notice);
+        if (
+          !group.date ||
+          group.date < notice.first ||
+          group.date > notice.last ||
+          !coversDates(notice)
+        )
+          issues.push(id + " 公告日期不适用于本安排或场次");
+        for (const detail of notice.details) {
+          verify(id, notice.sourceId, detail);
+          for (const title of detail.claim.match(/《[^》]+》/gu) ?? []) {
+            if (JSON.stringify(activity)?.includes(title))
+              issues.push(id + " 当期篇目只能写入安排公告");
+          }
         }
       }
-      const slot = a.suggested ?? a.session ?? req?.window;
+      if (
+        a.session &&
+        (!notice || !hasRange(notice.quote, a.session) || a.session.start >= a.session.end)
+      )
+        issues.push(id + " 场次缺少对应公告依据或时间无效");
+      const slot = a.suggested ?? a.session;
       if (slot && a.session && (slot.start > a.session.start || slot.end < a.session.end))
         issues.push(id + " 未覆盖场次");
       if (slot && req?.window && (slot.start < req.window.start || slot.start >= req.window.end))
         issues.push(id + " 入场时间不符合已定时段");
-      if (a.alternative) {
-        const alt = a.alternative;
-        const original = arrangements.get(alt.forId);
-        const risks = original && activities.get(original.activityId)?.risks;
+      const span = bounds(a);
+      if (
+        span.end - span.start < a.durationMinutes ||
+        (slot && (minutes(slot.start) < span.start || minutes(slot.end) > span.end))
+      )
+        issues.push(id + " 与开放时段或可用时间不符");
+      if (limits?.maxWalkingMinutes !== undefined && a.walkingMinutes > limits.maxWalkingMinutes)
+        issues.push(id + " 单项步行负担超限");
+      for (const other of a.alternatives ?? []) {
+        const choice = arrangements.get(other);
         if (
-          selected.has(id) ||
-          !selected.has(alt.forId) ||
-          !risks?.includes(alt.trigger) ||
-          activity?.risks.includes(alt.trigger)
+          !selected.has(id) ||
+          !choice ||
+          !group.pool.includes(other) ||
+          selected.has(other) ||
+          choice.activityId === a.activityId
         ) {
-          issues.push(id + " 备选目标无效或也受同一限制");
+          issues.push(id + " 备选须为本组中另一项未列为首选的活动");
+          continue;
         }
+        const candidate = bounds(choice);
+        const start = Math.max(span.start, candidate.start);
+        const end = Math.min(span.end, candidate.end);
+        if (
+          end - start < choice.durationMinutes ||
+          (choice.session &&
+            (minutes(choice.session.start) < start || minutes(choice.session.end) > end))
+        )
+          issues.push(id + " 与备选 " + other + " 时段不兼容");
       }
     }
 
@@ -215,11 +272,6 @@ export function checkGuide({ brief, research, draft }: Review) {
     for (const [position, id] of group.selected.entries()) {
       const a = arrangements.get(id);
       if (!a) continue;
-      if (free) {
-        if (limits?.maxWalkingMinutes !== undefined && a.walkingMinutes > limits.maxWalkingMinutes)
-          issues.push(id + " 单项步行负担超限");
-        continue;
-      }
       const activity = activities.get(a.activityId);
       const area = activity?.placeId && places.get(activity.placeId)?.area;
       if (area) {
@@ -238,11 +290,14 @@ export function checkGuide({ brief, research, draft }: Review) {
         if (minutes(slot.start) < end) issues.push(id + " 时间冲突或交通余量不足");
         end = minutes(slot.end);
       } else {
+        const open = hours.get(a.activityId);
+        if (open) end = Math.max(end, minutes(open.start));
         if (admission) {
           end = Math.max(end, minutes(admission.start));
           if (end >= minutes(admission.end)) issues.push(id + " 无法在保留时段内入场");
         }
         end += a.durationMinutes;
+        if (open && end > minutes(open.end)) issues.push(id + " 超出开放时段");
       }
       if (end > (limits?.available ? minutes(limits.available.end) : 1440))
         issues.push(id + " 超出可用时间");
@@ -253,11 +308,16 @@ export function checkGuide({ brief, research, draft }: Review) {
   if (used.size !== arrangements.size) issues.push("有未分组安排");
   for (const id of fixed.keys()) if (!kept.has(id)) issues.push(id + " 保留项遗漏");
   for (const a of activities.values()) {
-    if (!draft.arrangements.some((item) => item.activityId === a.id)) issues.push(a.id + " 活动未使用");
+    if (!draft.arrangements.some((item) => item.activityId === a.id))
+      issues.push(a.id + " 活动未使用");
   }
-  const publicText = JSON.stringify(draft, (key, value) => (key === "quote" ? undefined : value));
+  const publicText = JSON.stringify([draft, research.gaps], (key, value) =>
+    key === "quote" ? undefined : value,
+  );
   if (
-    /已(?:经)?(?:成功)?(?:预[约订]|订票|购票|买票)|confirmed booking|already booked/iu.test(publicText)
+    /已(?:经)?(?:成功)?(?:预[约订]|订票|购票|买票)|confirmed booking|already booked/iu.test(
+      publicText,
+    )
   ) {
     issues.push("预约状态只能取自用户已定事项，不可在自由文字中声称已预约");
   }

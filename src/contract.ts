@@ -31,16 +31,50 @@ export const briefSchema = z.strictObject({
     }),
   ),
   overview: text.max(160).describe("仅公开地名、时令、节庆展览和年份"),
-  focus: z.array(text.max(160)).min(2).max(6).describe("重点及不同备选各自的公开检索词，含预约及场次"),
+  focus: z
+    .array(text.max(160))
+    .min(2)
+    .max(6)
+    .describe("重点及不同备选各自的公开检索词，含预约及场次"),
 });
 export type Brief = z.infer<typeof briefSchema>;
 
 const note = z.strictObject({ label: text, body: text });
-const proof = z.strictObject({
+export const featureLabels = {
+  relax: "休憩",
+  food: "美食",
+  tea: "品茶",
+  coffee: "咖啡",
+  photography: "摄影",
+  scenery: "赏景",
+  stroll: "漫步",
+  hiking: "徒步",
+  exhibition: "看展",
+  performance: "演出",
+  heritage: "访古",
+  festival: "节庆",
+  boat: "游船",
+  market: "市集",
+  craft: "手作",
+  interactive: "互动",
+} as const;
+export type Feature = keyof typeof featureLabels;
+const feature = z.enum(Object.keys(featureLabels) as Feature[]);
+const unique = (ids: string[]) => ids.length === new Set(ids).size;
+const quote = text.min(6).max(350).describe("read 原文连续短摘，交付前移除");
+const detail = z.strictObject({ claim: text, quote });
+const announcement = z.strictObject({
   sourceId: id,
-  kind: z.enum(["announced", "standing", "historical", "background"]),
-  claim: text,
-  quote: text.min(6).max(350).describe("read 原文连续短摘，交付前移除"),
+  first: date,
+  last: date,
+  quote: quote.describe("同一公告中的完整起止日期和场次时间"),
+  details: z.array(detail).min(1),
+  caveat: text,
+});
+const proof = detail.extend({
+  sourceId: id,
+  kind: z.enum(["standing", "historical", "background"]),
+  hours: window.optional().describe("常规开放区间，须见于本条引文"),
 });
 const place = z.strictObject({
   id,
@@ -61,11 +95,13 @@ const activity = z.strictObject({
   id,
   placeId: id.optional(),
   name: text,
+  summary: text.max(160),
+  features: z.array(feature).min(1).max(3).refine(unique, "特点重复").meta({ uniqueItems: true }),
   why: text,
   how: text,
   notes: z.array(note).min(1),
   facts: z.array(proof),
-  risks: z.array(id).describe("限制标签，同一风险统一命名，如 venue-closed"),
+  risks: z.array(text).describe("读者需考虑的限制，简短描述"),
   check: text.describe("尚未核实的事、何时向谁确认"),
 });
 const arrangement = z.strictObject({
@@ -73,27 +109,18 @@ const arrangement = z.strictObject({
   activityId: id,
   idea: text,
   suggested: window.optional(),
-  session: z
-    .strictObject({
-      start: time,
-      end: time,
-      first: date,
-      last: date,
-      sourceId: id,
-    })
-    .optional(),
+  session: window.optional(),
+  announcement: announcement.optional(),
   fixedId: id.optional(),
   durationMinutes: minutes.min(1),
   walkingMinutes: minutes,
   transferMinutes: minutes,
   returnReason: text.min(8).optional(),
-  alternative: z
-    .strictObject({
-      forId: id,
-      trigger: id,
-      when: text,
-      sharedLimit: text,
-    })
+  alternatives: z
+    .array(id)
+    .min(1)
+    .refine(unique, "备选重复")
+    .meta({ uniqueItems: true })
     .optional(),
 });
 const group = z.strictObject({
@@ -137,6 +164,12 @@ export const guideSchema = draftSchema.extend({
   arrangements: z
     .array(
       arrangement.omit({ fixedId: true }).extend({
+        announcement: announcement
+          .omit({ quote: true })
+          .extend({
+            details: z.array(detail.omit({ quote: true })).min(1),
+          })
+          .optional(),
         retained: z.boolean(),
         fixedWindow: window.optional(),
         booking: z

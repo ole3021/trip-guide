@@ -31,10 +31,38 @@ Run `bun run handoff` to write the sample `guide.md`, `guide.json` and JSON Sche
 
 `src/contract.ts` defines the draft and the public data. `assemble` in `src/deliver.ts` projects the shareable fields for the public `Guide` type. `schemaVersion` describes the format. `version` identifies one exact package by a digest over the data before adding that field. A reader should keep edits scoped to that version and leave the original immutable.
 
-- Resolve `groups[].pool` and `groups[].selected` against `arrangements[].id`. The former contains all available choices. The latter is the original recommendation. Omitted reader edits restore that recommendation. An explicit empty reader selection means no activities. A selection is a distinct subset in one group, stored in display order even for an unordered checklist.
-- `mode` is `day`, `area` or `free`. Only day groups have dates. A group with `unordered: true` displays picks without implying a schedule. Times are local wall times for the visit. `suggested` is a recommendation, `session` has its own announcement and date range, and `booking.basis` distinguishes user statements from the historical simulation. A booking window describes entry. A retained time constraint without a booking is carried as `fixedWindow`. Walking estimates include time on site. Removing an arrangement changes no reservation.
-- Each arrangement identifies a reusable activity. An optional `alternative` points to another arrangement in that group and names both the problem it avoids and remaining constraints. Extra choices need no replacement target. Notes and facts belong to the activity. Facts reference public sources by ID. Availability is always unknown.
-- Activities can refer to the same place and still have independent rules. Coordinates are optional and include the coordinate system. A point with area precision must never be presented as an entrance. Keep list details accessible when a map pin is absent.
-- `checkCommitments` checks supplied evidence against user statements. `checkGuide` verifies references, the original recommendation's timing, walking limits, returns, stated risks and source excerpts. It cannot establish the accuracy of travel estimates, independently entail every claim from prose or infer omitted constraints. Search snippets never establish facts. After discovering local opportunities, the Loom follows up on the chosen activities and alternatives, including revisions. Unsupported details remain uncertain. Search and reading use a bounded set of public pages. A checked excerpt establishes provenance, not live availability.
+### Recommendations and choices
+
+Resolve each group's `pool` and `selected` against arrangement IDs. Each arrangement belongs to exactly one pool. The order in `selected` is always the suggested order, even for `unordered: true`, which signals a free choice. Only `day` groups have dates. The `area` and `free` modes leave the calendar open.
+
+A recommended arrangement may list distinct `alternatives` from the same pool outside `selected`. The same candidate can appear on several lists. Other extras can be available only through the pool. Each activity carries its own `risks` and `check`. An alternative may share a limitation with the original. The reader decides whether to switch or add it.
+
+A reader edit is a distinct ordered subset of one pool. Omission restores the recommendation and an empty array explicitly clears it. Keep the original separate. Reordering or removing a visit changes neither its times nor any reservation. No route recalculation takes place.
+
+### Features and filtering
+
+An activity's `features` holds one to three distinct keys, most relevant first. `featureLabels` in `src/contract.ts` defines the vocabulary and Chinese Markdown labels. Reader translations, icons and colors stay outside the JSON. `choicesFor` in `src/deliver.ts` demonstrates a single filter across both scopes, returning IDs and current selection flags in source order.
+
+```ts
+const saturday = guide.groups[1]!;
+const selected = ["visit", "exhibit", "tea"];
+choicesFor(guide, saturday, { forId: "listen", feature: "tea", selected });
+choicesFor(guide, saturday, { forId: "afternoon", feature: "tea", selected });
+// Both lists include the same { id: "tea", selected: true }.
+choicesFor(guide, saturday, { feature: "exhibition", selected }); // visit, exhibit
+choicesFor(guide, saturday, { selected }); // full pool
+```
+
+Filtering does not edit the guide or selection. A shared choice remains visible as selected. List and map clients can resolve the same IDs. Missing coordinates must leave details accessible. Place points include the coordinate system and may indicate only an area.
+
+### Facts, time and checks
+
+Each activity has a stable name, short summary, rationale, instructions and practical notes. Reusable facts cite a source and may specify one regular opening interval in a `standing` fact's `hours`. Activities sharing a place can have different rules. Source excerpts stay local.
+
+Only an arrangement can have a dated `announcement`. Its `first` and `last` are inclusive, with the same date for a single day. The notice carries a source, details such as program and price, and a caveat. Each detail needs its own excerpt from that source. An optional `session` must match a complete time range in the dated excerpt. Local `suggested` times may include early arrival. A `booking` records a user or simulated basis and an optional entry window. A retained entry constraint without a booking uses `fixedWindow`.
+
+`checkCommitments` compares commitments with original statements. `checkGuide` checks the recommended sequence, transfers, returns, walking limits and cited evidence. For each linked choice, it intersects known visit windows with opening hours and daily availability. The candidate's duration and any full published session must fit. Missing times remain unknown. The Agent evaluates local context and participation requirements. The checks cannot infer unstated restrictions, verify travel estimates or establish the meaning of every sentence.
+
+Search snippets only identify pages to read. Discovery precedes targeted checks of activities and alternatives, including revisions, with a bounded number of public pages. Excerpts establish provenance. Live availability remains unknown.
 
 The fixture in `src/suzhou.ts` contains eight activities and nine arrangements. Its three pools of 2, 5 and 2 choices support 8,150 ordered selections including empty days. The test enumerates them without implementing a reader, sharing service or short-code protocol.

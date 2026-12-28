@@ -2,8 +2,11 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { z } from "@intloom/loom-sdk/zod";
 import { guideSchema } from "../src/contract.ts";
 import { assemble, renderGuide } from "../src/deliver.ts";
+import { checkGuide } from "../src/validate.ts";
 import { suzhou } from "../src/suzhou.ts";
 
+const issues = checkGuide(suzhou);
+if (issues.length) throw new Error(issues.join("\n"));
 const guide = assemble(suzhou, true);
 guideSchema.parse(guide);
 mkdirSync(".local/handoff", { recursive: true });

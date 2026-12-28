@@ -25,7 +25,9 @@ const server = createServer(async (req, res) => {
     JSON.stringify({
       model: "offline",
       status: "completed",
-      output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(reply) }] }],
+      output: [
+        { type: "message", content: [{ type: "output_text", text: JSON.stringify(reply) }] },
+      ],
     }),
   );
 });
@@ -58,6 +60,14 @@ try {
     JSON.parse(json).groups.map((group) => group.pool.length),
     [2, 5, 2],
   );
+  const historical = JSON.parse(json);
+  assert.deepEqual(historical.arrangements.find((a) => a.id === "listen").alternatives, [
+    "exhibit",
+    "tea",
+  ]);
+  assert.deepEqual(historical.arrangements.find((a) => a.id === "afternoon").alternatives, ["tea"]);
+  assert.doesNotMatch(JSON.stringify(historical.activities), /黄金印/);
+  assert.doesNotMatch(json, /"quote"|"trigger"|"when"/);
   const next = (await run("sample")).result.outcome;
   assert.notEqual(next.runId, sample.runId);
   assert.equal(await readFile(next.files.find((f) => f.path.endsWith(".json")).path, "utf8"), json);
@@ -89,6 +99,8 @@ try {
       {
         id: "photo",
         name: "拍倒影",
+        summary: "在水边等船掠过一段倒影。",
+        features: ["photography", "scenery"],
         why: "雨后看水纹",
         how: "在岸边公共空间等船过",
         notes: [{ label: "取景", body: "只拍水面" }],
@@ -143,13 +155,17 @@ try {
       ...(interactive ? { question: "需要另付费坐船吗？" } : {}),
     });
     if (interactive) replies.push({ ...brief, flexible: "只走路，不乘船" });
-    if (interactive) replies.push({ ...draft, groups: [{ ...draft.groups[0], selected: ["broken"] }] });
+    if (interactive)
+      replies.push({ ...draft, groups: [{ ...draft.groups[0], selected: ["broken"] }] });
     if (scenario === "rejected") {
       const invalid = { ...draft, title: "保证有票" };
       replies.push(invalid, invalid);
     } else replies.push(draft);
 
-    const start = await run("main", ...(interactive ? ["--file", file] : ["--prompt", "杭州水边随拍"]));
+    const start = await run(
+      "main",
+      ...(interactive ? ["--file", file] : ["--prompt", "杭州水边随拍"]),
+    );
     let result = start.result;
     if (interactive) {
       const { questions } = (await cli("state", start.runId, "--questions")).result.snapshot.state;
@@ -177,6 +193,8 @@ try {
     );
     assert.equal(guide.example, false);
     assert.equal(guide.mode, "free");
+    assert.equal(guide.activities[0].summary, draft.activities[0].summary);
+    assert.deepEqual(guide.activities[0].features, ["photography", "scenery"]);
     assert.equal(guide.sources.length, 0);
     assert.match(guide.gaps.join(" "), /未配置网页检索/);
     assert.equal(replies.length, 0);

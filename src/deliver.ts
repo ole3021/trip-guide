@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { outcome, outcomeSchema, type CodeContext, type FileApi } from "@intloom/loom-sdk";
 import { z } from "@intloom/loom-sdk/zod";
-import type { Guide, Review } from "./contract.ts";
+import { featureLabels, type Feature, type Guide, type Review } from "./contract.ts";
 import { checkGuide } from "./validate.ts";
 
 export const resultSchema = outcomeSchema(
@@ -15,6 +15,7 @@ export const resultSchema = outcomeSchema(
 export function assemble(review: Review, example = false): Guide {
   const { brief, research, draft } = review;
   const refs = new Set(draft.activities.flatMap((a) => a.facts.map((f) => f.sourceId)));
+  for (const a of draft.arrangements) if (a.announcement) refs.add(a.announcement.sourceId);
   for (const p of draft.places) if (p.point) refs.add(p.point.sourceId);
   const data = {
     schemaVersion: 1 as const,
@@ -27,10 +28,21 @@ export function assemble(review: Review, example = false): Guide {
       ...a,
       facts: a.facts.map(({ quote, ...fact }) => fact),
     })),
-    arrangements: draft.arrangements.map(({ fixedId, ...a }) => {
+    arrangements: draft.arrangements.map(({ fixedId, announcement, ...a }) => {
       const req = brief.fixed.find((item) => item.id === fixedId);
       return {
         ...a,
+        ...(announcement
+          ? {
+              announcement: {
+                sourceId: announcement.sourceId,
+                first: announcement.first,
+                last: announcement.last,
+                details: announcement.details.map(({ claim }) => ({ claim })),
+                caveat: announcement.caveat,
+              },
+            }
+          : {}),
         retained: Boolean(req),
         ...(!req?.reserved && req?.window ? { fixedWindow: req.window } : {}),
         ...(req?.reserved
@@ -43,7 +55,9 @@ export function assemble(review: Review, example = false): Guide {
           : {}),
       };
     }),
-    sources: research.pages.filter((p) => refs.has(p.id)).map(({ text, ...source }) => source),
+    sources: research.pages
+      .filter((p) => refs.has(p.id))
+      .map(({ id, url, retrievedAt, truncated }) => ({ id, url, retrievedAt, truncated })),
     gaps: research.gaps,
   };
   const version = createHash("sha256").update(JSON.stringify(data)).digest("hex");
@@ -51,7 +65,35 @@ export function assemble(review: Review, example = false): Guide {
 }
 
 const range = (time: { start: string; end: string }) => time.start + "–" + time.end;
-const kinds = { announced: "公告", standing: "常规规则", historical: "历史参考", background: "背景" };
+const kinds = { standing: "常规规则", historical: "历史参考", background: "背景" };
+
+// Both views use the same arrangement IDs. A shared choice stays visible once selected.
+export function choicesFor(
+  guide: Guide,
+  group: Guide["groups"][number],
+  {
+    forId,
+    feature,
+    selected = group.selected,
+  }: {
+    forId?: string;
+    feature?: Feature;
+    selected?: readonly string[];
+  } = {},
+) {
+  if (forId !== undefined && !group.selected.includes(forId)) return [];
+  const ids =
+    forId === undefined
+      ? group.pool
+      : (guide.arrangements.find((a) => a.id === forId)?.alternatives ?? []);
+  return ids
+    .filter((id) => {
+      if (!feature) return true;
+      const item = guide.arrangements.find((a) => a.id === id)!;
+      return guide.activities.find((a) => a.id === item.activityId)!.features.includes(feature);
+    })
+    .map((id) => ({ id, selected: selected.includes(id) }));
+}
 
 export function renderGuide(guide: Guide) {
   const lines = ["# " + guide.title, ""];
@@ -70,13 +112,22 @@ export function renderGuide(guide: Guide) {
   const act = new Map(guide.activities.map((a) => [a.id, a]));
   const name = (id: string) => act.get(arr.get(id)!.activityId)!.name;
   for (const group of guide.groups) {
-    const choices = group.pool.filter((id) => !group.selected.includes(id));
-    lines.push("", "## " + (group.date ? group.date + "　" : "") + group.title, "", group.advice, "");
+    const choices = choicesFor(guide, group)
+      .filter((c) => !c.selected)
+      .map((c) => c.id);
+    const linked = new Set(group.selected.flatMap((id) => arr.get(id)!.alternatives ?? []));
+    lines.push(
+      "",
+      "## " + (group.date ? group.date + "　" : "") + group.title,
+      "",
+      group.advice,
+      "",
+    );
     if (group.selected.length) {
       const free = group.unordered;
       lines.push(
         "**" +
-          (free ? "自由挑选" : "首选") +
+          (free ? "建议顺序，可自由挑选" : "建议顺序") +
           "**　" +
           group.selected.map(name).join(free ? " · " : " → "),
         "",
@@ -87,7 +138,11 @@ export function renderGuide(guide: Guide) {
       const info = act.get(a.activityId)!;
       const place = guide.places.find((p) => p.id === info.placeId);
       lines.push(
-        "### " + (choices.includes(id) ? (a.alternative ? "备选 · " : "还可以去 · ") : "") + info.name,
+        "### " +
+          (choices.includes(id) ? (linked.has(id) ? "备选 · " : "还可以去 · ") : "") +
+          info.name,
+        "",
+        info.features.map((f) => featureLabels[f]).join(" · ") + "　｜　" + info.summary,
         "",
       );
       const timing: string[] = [];
@@ -102,26 +157,37 @@ export function renderGuide(guide: Guide) {
       timing.push("约 " + a.durationMinutes + " 分钟");
       if (place)
         timing.push(
-          place.name + " · " + place.location + (place.point ? " [^" + place.point.sourceId + "]" : ""),
+          place.name +
+            " · " +
+            place.location +
+            (place.point ? " [^" + place.point.sourceId + "]" : ""),
         );
       if (timing.length) lines.push(timing.join("　｜　"), "");
-      if (a.alternative)
+      if (a.announcement) {
+        const { first, last, details, sourceId, caveat } = a.announcement;
         lines.push(
-          "**替换「" +
-            name(a.alternative.forId) +
-            "」**　" +
-            a.alternative.when +
-            " " +
-            a.alternative.sharedLimit,
+          "**当期公告（" +
+            first +
+            (first === last ? "" : " 至 " + last) +
+            "）**　" +
+            details.map((d) => d.claim).join(" ") +
+            " [^" +
+            sourceId +
+            "] " +
+            caveat,
           "",
         );
-      lines.push(a.idea, "", info.why + " " + info.how, "");
-      if (a.returnReason) lines.push("- **再来一次的理由**　" + a.returnReason);
-      if ((!group.unordered && a.transferMinutes) || a.walkingMinutes)
+      }
+      lines.push(a.idea, "", "**为什么去**　" + info.why, "", "**怎么玩**　" + info.how, "");
+      if (a.alternatives) lines.push("- **也可选择**　" + a.alternatives.map(name).join(" / "));
+      if (a.returnReason) lines.push("- **推荐理由**　" + a.returnReason);
+      if ((group.selected.includes(id) && a.transferMinutes) || a.walkingMinutes)
         lines.push(
           "- **时间参考**　" +
             [
-              !group.unordered && a.transferMinutes ? "转场预留 " + a.transferMinutes + " 分钟" : "",
+              group.selected.includes(id) && a.transferMinutes
+                ? "转场预留 " + a.transferMinutes + " 分钟"
+                : "",
               a.walkingMinutes ? "步行合计约 " + a.walkingMinutes + " 分钟（含游玩）" : "",
             ]
               .filter(Boolean)
@@ -130,6 +196,7 @@ export function renderGuide(guide: Guide) {
       for (const n of info.notes) lines.push("- **" + n.label + "**　" + n.body);
       for (const f of info.facts)
         lines.push("- **" + kinds[f.kind] + "**　" + f.claim + " [^" + f.sourceId + "]");
+      if (info.risks.length) lines.push("- **限制**　" + info.risks.join("；"));
       lines.push("- **再确认**　" + info.check, "");
     }
   }
@@ -170,7 +237,11 @@ export async function deliver(
   const root = "trip-guide-" + context.runId + "/";
   const files = [
     { path: root + "guide.md", label: "阅读指南", content: renderGuide(guide) },
-    { path: root + "guide.json", label: "静态数据", content: JSON.stringify(guide, null, 2) + "\n" },
+    {
+      path: root + "guide.json",
+      label: "静态数据",
+      content: JSON.stringify(guide, null, 2) + "\n",
+    },
   ];
   for (const { path, content } of files) {
     context.signal.throwIfAborted();

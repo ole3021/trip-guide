@@ -26,7 +26,9 @@ test("historical guide separates sessions, suggestions, reservations and repeat 
   assert.deepEqual(guide.groups[1]?.selected, ["visit", "listen", "afternoon"]);
   assert.equal(guide.availability, "unknown");
   assert.doesNotMatch(JSON.stringify(guide), /"quote"|"evidence"|"text"|"focus"|"progress"/);
-  assert.ok(guide.sources.every((s) => s.retrievedAt.endsWith("Z") && s.url.startsWith("https://")));
+  assert.ok(
+    guide.sources.every((s) => s.retrievedAt.endsWith("Z") && s.url.startsWith("https://")),
+  );
   assert.notEqual(assemble(suzhou).version, guide.version);
 });
 
@@ -34,13 +36,16 @@ test("8,150 possible ordered subsets include explicit empty choices without chan
   function subsets(ids: string[]): string[][] {
     return [
       [],
-      ...ids.flatMap((id) => subsets(ids.filter((other) => other !== id)).map((rest) => [id, ...rest])),
+      ...ids.flatMap((id) =>
+        subsets(ids.filter((other) => other !== id)).map((rest) => [id, ...rest]),
+      ),
     ];
   }
   const guide = assemble(suzhou, true);
   const [fri, sat, sun] = guide.groups.map((g) => subsets(g.pool));
   const plans = new Set<string>();
-  for (const a of fri!) for (const b of sat!) for (const c of sun!) plans.add(JSON.stringify([a, b, c]));
+  for (const a of fri!)
+    for (const b of sat!) for (const c of sun!) plans.add(JSON.stringify([a, b, c]));
   assert.equal(plans.size, 8150);
   assert.ok(plans.has(JSON.stringify([["dusk"], ["visit", "exhibit", "tea", "afternoon"], []])));
   assert.ok(plans.has("[[],[],[]]"));
@@ -64,19 +69,31 @@ for (const [name, edit, pattern] of [
     (r) => (r.draft.arrangements[4]!.session = r.draft.arrangements[3]!.session),
     /场次/,
   ],
-  ["past notice", (r) => (r.draft.activities[3]!.facts[0]!.kind = "historical"), /公告/],
+  ["past notice", (r) => (r.draft.arrangements[3]!.announcement!.last = "2025-06-15"), /公告/],
   ["fabricated source", (r) => (r.draft.activities[3]!.facts[0]!.sourceId = "ghost"), /依据缺失/],
-  ["invented price", (r) => (r.draft.activities[3]!.facts[0]!.claim = "票价 899"), /数字/],
+  [
+    "invented price",
+    (r) => (r.draft.arrangements[3]!.announcement!.details[1]!.claim = "票价 899"),
+    /数字/,
+  ],
   ["unverified admission", (r) => (r.draft.intro = "保证有座"), /余票/],
   ["unverified booking", (r) => (r.draft.intro = "已预约茶馆"), /预约状态/],
   ["conflict", (r) => (r.draft.arrangements[6]!.suggested!.start = "15:15"), /时间冲突/],
   ["not enough transfer time", (r) => (r.draft.arrangements[6]!.transferMinutes = 45), /交通余量/],
   ["walking limit", (r) => (r.brief.limits[0]!.maxWalkingMinutes = 20), /步行/],
-  ["same failure", (r) => r.draft.activities[4]!.risks.push("sold-out"), /同一限制/],
+  ["cross-group alternative", (r) => r.draft.arrangements[3]!.alternatives!.push("night"), /备选/],
+  ["self alternative", (r) => r.draft.arrangements[3]!.alternatives!.push("listen"), /备选/],
+  ["selected alternative", (r) => r.draft.arrangements[3]!.alternatives!.push("visit"), /备选/],
+  ["alternative chain", (r) => (r.draft.arrangements[4]!.alternatives = ["tea"]), /备选/],
+  ["unknown alternative", (r) => r.draft.arrangements[3]!.alternatives!.push("unknown"), /备选/],
   ["unexplained detour", (r) => (r.draft.places[4]!.area = "山塘"), /折返/],
   ["private address", (r) => (r.draft.title = "我家在杭州某路7号"), /私人信息/],
   ["order number", (r) => (r.draft.activities[0]!.check = "订单号 1234567"), /私人信息/],
-  ["secret reference", (r) => (r.research.pages[0]!.url = "https://example.org/?token=secret"), /网址/],
+  [
+    "secret reference",
+    (r) => (r.research.pages[0]!.url = "https://example.org/?token=secret"),
+    /网址/,
+  ],
   [
     "unverified coordinates",
     (r) =>
@@ -118,6 +135,7 @@ for (const mode of ["free", "area"] as const) {
       for (const a of draft.arrangements) {
         delete a.suggested;
         delete a.session;
+        delete a.announcement;
         delete a.fixedId;
       }
       for (const p of draft.places) delete p.point;
@@ -128,6 +146,7 @@ for (const mode of ["free", "area"] as const) {
     const g = assemble(r);
     assert.doesNotMatch(JSON.stringify(g), /"date"|"suggested"|"session"|"booking"/);
     assert.ok(renderGuide(g).includes(g.activities[0]!.how));
+    assert.match(renderGuide(g), /建议顺序.*借一扇窗读园林.*听一回苏州评弹.*两种速度/);
     if (mode === "free") assert.doesNotMatch(renderGuide(g), / → /);
     r.draft.arrangements[0]!.suggested = { start: "12:00", end: "13:00" };
     assert.match(checkGuide(r).join(" "), /无日期/);
@@ -147,7 +166,15 @@ test("interrupted delivery preserves local Markdown, resume completes JSON and n
       async read({ path }: { path: string }) {
         return files.get(path)!;
       },
-      async write({ path, content, deliver }: { path: string; content: string; deliver?: boolean }) {
+      async write({
+        path,
+        content,
+        deliver,
+      }: {
+        path: string;
+        content: string;
+        deliver?: boolean;
+      }) {
         if (fail && path.endsWith(".json")) throw new Error("storage full");
         assert.equal(deliver, true);
         assert.equal(files.has(path), false);
