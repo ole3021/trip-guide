@@ -1,47 +1,54 @@
-import type { Brief, Draft } from "./contract.ts";
+import type { Brief, Guide } from "./contract.ts";
 
-type Arrangement = Draft["arrangements"][number];
+type Arrangement = Guide["arrangements"][number];
 type Window = NonNullable<Arrangement["session"]>;
-type Group = Draft["groups"][number];
+type Group = Guide["groups"][number];
 export type Admission = { hours?: Window; last?: string };
 
 export const minutes = (s: string) => Number(s.slice(0, 2)) * 60 + Number(s.slice(3));
 
 export function itinerary(
-  brief: Brief,
-  draft: Draft,
+  guide: Omit<Guide, "version">,
+  constraints: Brief["limits"],
   admission: Map<string, Admission>,
-  fixed: Map<string, Brief["fixed"][number]>,
   arrangements: Map<string, Arrangement>,
 ) {
-  const areas = new Map(draft.places.map((place) => [place.id, place.area]));
-  const areaFor = new Map(draft.activities.map((a) => [a.id, a.placeId && areas.get(a.placeId)]));
+  const areas = new Map(guide.places.map((place) => [place.id, place.area]));
+  const areaFor = new Map(guide.activities.map((a) => [a.id, a.placeId && areas.get(a.placeId)]));
   let visited = new Set<string>();
   let lastArea = "";
-  const overall = brief.limits.find((l) => !l.date);
+  const common = constraints.find((l) => !l.date && !l.day);
+  const overall = guide.mode === "area" ? common : undefined;
   let elapsed = 0;
   let totalWalking = 0;
 
-  return (group: Group) => {
+  return (group: Group, day: number) => {
     const issues: string[] = [];
-    const free = brief.mode === "free" || group.unordered;
-    const limits = brief.limits.find((limit) => limit.date === group.date);
-    const from = minutes(limits?.available?.start ?? "00:00");
-    const until = limits?.available ? minutes(limits.available.end) : 1440;
+    const free = group.unordered;
+    const specific = constraints.find((l) => (group.date ? l.date === group.date : l.day === day));
+    const limits = [common, specific].filter((l) => l !== undefined);
+    const from = Math.max(0, ...limits.map((l) => minutes(l.available?.start ?? "00:00")));
+    const until = Math.min(
+      1440,
+      ...limits.map((l) => (l.available ? minutes(l.available.end) : 1440)),
+    );
+    const maxMinutes = Math.min(...limits.map((l) => l.maxMinutes ?? Infinity));
+    const maxWalkingMinutes = Math.min(...limits.map((l) => l.maxWalkingMinutes ?? Infinity));
+    if (from >= until) issues.push(group.id + " 每日可用时段没有交集");
 
     // An entry deadline constrains arrival. It does not shorten a visit already under way.
     function bounds(a: Arrangement) {
       const rule = admission.get(a.activityId);
       const slot = a.suggested ?? a.session;
-      const req = a.fixedId ? fixed.get(a.fixedId) : undefined;
+      const window = a.fixedWindow ?? a.booking?.window;
       const earliest = Math.max(
         from,
         minutes(rule?.hours?.start ?? "00:00"),
-        minutes(req?.window?.start ?? req?.entryTime ?? "00:00"),
+        minutes(window?.start ?? a.entryTime ?? "00:00"),
       );
       const deadline = Math.min(
-        req?.window ? minutes(req.window.end) - 1 : 1440,
-        req?.entryTime ? minutes(req.entryTime) : 1440,
+        window ? minutes(window.end) - 1 : 1440,
+        a.entryTime ? minutes(a.entryTime) : 1440,
         rule?.last ? minutes(rule.last) - 1 : 1440,
       );
       const close = Math.min(until, rule?.hours ? minutes(rule.hours.end) : 1440);
@@ -56,12 +63,10 @@ export function itinerary(
       const end = slot ? minutes(slot.end) : start + a.durationMinutes;
       if (start < earliest || start > deadline)
         issues.push(id + " 入场时间不符合预约、开放或停止入场限制");
-      if (limits?.maxMinutes !== undefined && a.durationMinutes > limits.maxMinutes)
-        issues.push(id + " 单项超过可用总时长");
+      if (a.durationMinutes > maxMinutes) issues.push(id + " 单项超过可用总时长");
       if (start < earliest || end > close || end - start < a.durationMinutes)
         issues.push(id + " 与开放时段或可用时间不符");
-      if (limits?.maxWalkingMinutes !== undefined && a.walkingMinutes > limits.maxWalkingMinutes)
-        issues.push(id + " 单项步行负担超限");
+      if (a.walkingMinutes > maxWalkingMinutes) issues.push(id + " 单项步行负担超限");
     }
 
     // Try one actual substitution at a time. Keep later suggestions fixed and schedule
@@ -79,7 +84,7 @@ export function itinerary(
         if (!original) continue;
         const replacement = id === replace ? candidate : undefined;
         const a = replacement ?? original;
-        if (free && !original.fixedId && !replacement) continue;
+        if (free && !original.retained && !replacement) continue;
         const here = areaFor.get(a.activityId);
         if (!free && here) {
           if (area && area !== here) {
@@ -90,7 +95,7 @@ export function itinerary(
           area = here;
         }
         // An optional checklist item need not share the day with any other option.
-        const independent = free && replacement && !original.fixedId;
+        const independent = free && replacement && !original.retained;
         const arrival = independent ? from : end + a.transferMinutes;
         const { slot, earliest, deadline, close } = bounds(a);
         const target = bounds(original);
@@ -111,14 +116,9 @@ export function itinerary(
         walking += a.walkingMinutes;
         previous = true;
       }
-      if (
-        began !== undefined &&
-        limits?.maxMinutes !== undefined &&
-        end - began > limits.maxMinutes
-      )
+      if (began !== undefined && end - began > maxMinutes)
         errors.push(group.id + " 含转场的总时长超过可用时间");
-      if (limits?.maxWalkingMinutes !== undefined && walking > limits.maxWalkingMinutes)
-        errors.push(group.id + " 步行负担超限");
+      if (walking > maxWalkingMinutes) errors.push(group.id + " 步行负担超限");
       const duration = began === undefined ? 0 : end - began;
       if (overall && !free) {
         if (elapsed + duration > Math.min(until - from, overall.maxMinutes ?? Infinity))

@@ -1,4 +1,5 @@
 import type { WorkflowView } from "@intloom/loom-sdk";
+import { checkCalendar } from "./calendar.ts";
 import type { Brief, Need } from "./contract.ts";
 
 type Choice = NonNullable<Need["choice"]>;
@@ -80,7 +81,7 @@ export function question(
 }
 
 export function checkNeeds(brief: Brief, trip: Conversation, previous?: Brief) {
-  const issues: string[] = [];
+  const issues = checkCalendar(brief);
   const needs = brief.needs ?? [];
   const ids = new Set(needs.map((n) => n.id));
   if (ids.size !== needs.length || !ids.size) issues.push("每项需求须有唯一标识。");

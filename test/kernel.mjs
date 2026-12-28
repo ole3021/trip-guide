@@ -261,7 +261,7 @@ try {
       await readFile(result.outcome.files.find((f) => f.path.endsWith(".json")).path, "utf8"),
     );
     assert.equal(guide.example, false);
-    assert.equal(guide.schemaVersion, 2);
+    assert.equal(guide.schemaVersion, 3);
     assert.equal(guide.places[0].point?.coordinates.WGS84.lat, interactive ? 30 : undefined);
     if (interactive) {
       const point = guide.places[0].point;

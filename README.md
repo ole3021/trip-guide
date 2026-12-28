@@ -28,6 +28,8 @@ intloom run ./dist --entry main --work-dir . --file ./ideas.txt --prompt '保留
 
 Use UTF-8 files ending in `.txt`, `.md` or `.markdown`. Keep the prompt and notes together within 48,000 characters. Give a departure area only if it matters. Include dates and fixed entry windows when you know them. Ask for exact times where they help, or a simple list grouped by day or area. Even an untimed list has a suggested order you can ignore. Headings, reminders and the example are in Chinese.
 
+If the dates are open, ask for a route by day, for example “苏州玩两天，日期未定。第一天下午才到，第二天最多走半小时。” The headings use numbered days. Daily time and walking limits apply separately. Check the calendar and any performances when your dates are firm. You can still request a free list of independent ideas.
+
 The built-in web service uses Tavily when the Kernel starts with `TAVILY_API_KEY`. If it is running already, check `intloom runs --active` and restart the Kernel when idle. Keep the key in the startup environment and out of prompts, files and `--env`. Web access is optional.
 
 Leave out identities, booking numbers, credentials, private links and home addresses. The model receives the planning material, including file contents after basic filtering, and excerpts from public pages. The web provider receives search terms and page URLs. The local Run retains its history and source material. Automatic filtering cannot recognize every sensitive detail. A separate model call checks the draft against your request, answers and available sources. The draft can be corrected once before review and revised once after review. A revised draft is checked again. Check the delivered files before sharing.

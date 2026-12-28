@@ -3,12 +3,13 @@ import { outcome, outcomeSchema, type CodeContext, type FileApi } from "@intloom
 import { z } from "@intloom/loom-sdk/zod";
 import {
   featureLabels,
+  guideSchema,
   type Feature,
   type Guide,
   type EditorialReview,
   type Review,
 } from "./contract.ts";
-import { bookingParty } from "./commitments.ts";
+import { projectGuide } from "./projection.ts";
 import { safeText } from "./research.ts";
 import { checkDocument } from "./validate.ts";
 
@@ -21,63 +22,7 @@ export const resultSchema = outcomeSchema(
 );
 
 export function assemble(review: Review, example = false): Guide {
-  const { brief, research, draft } = review;
-  const refs = new Set(draft.activities.flatMap((a) => a.facts.map((f) => f.sourceId)));
-  for (const a of draft.arrangements) if (a.announcement) refs.add(a.announcement.sourceId);
-  const data = {
-    schemaVersion: 2 as const,
-    example,
-    mode: brief.mode,
-    availability: "unknown" as const,
-    ...draft,
-    places: draft.places.map(({ id, name, city, area, location }) => {
-      const place = { id, name, ...(city ? { city } : {}), area, location };
-      const point = Object.hasOwn(review.points ?? {}, id) ? review.points![id] : undefined;
-      return point ? { ...place, point } : place;
-    }),
-    groups: draft.groups.map((g) => ({ ...g, unordered: brief.mode === "free" || !!g.unordered })),
-    activities: draft.activities.map((a) => ({
-      ...a,
-      facts: a.facts.map(({ quote, lastAdmission, ...fact }) => fact),
-    })),
-    arrangements: draft.arrangements.map(({ fixedId, announcement, pending, ...a }) => {
-      const req = brief.fixed.find((item) => item.id === fixedId);
-      const party = req?.reserved && bookingParty(req.evidence);
-      const retained =
-        (party ? "预约范围为" + party + "。" : "") +
-        (req?.entryTime ? "保留入场时刻 " + req.entryTime + "。" : "");
-      return {
-        ...a,
-        ...(retained ? { idea: retained + a.idea } : {}),
-        ...(pending ? { idea: "确认后再考虑 · " + pending + "　" + a.idea } : {}),
-        ...(announcement
-          ? {
-              announcement: {
-                sourceId: announcement.sourceId,
-                first: announcement.first,
-                last: announcement.last,
-                details: announcement.details.map(({ claim }) => ({ claim })),
-                caveat: announcement.caveat,
-              },
-            }
-          : {}),
-        retained: Boolean(req),
-        ...(!req?.reserved && req?.window ? { fixedWindow: req.window } : {}),
-        ...(req?.reserved
-          ? {
-              booking: {
-                basis: example ? ("simulated" as const) : ("user" as const),
-                ...(req.window ? { window: req.window } : {}),
-              },
-            }
-          : {}),
-      };
-    }),
-    sources: research.pages
-      .filter((p) => refs.has(p.id))
-      .map(({ id, url, retrievedAt, truncated }) => ({ id, url, retrievedAt, truncated })),
-    gaps: research.gaps,
-  };
+  const data = projectGuide(review, example);
   const version = createHash("sha256").update(JSON.stringify(data)).digest("hex");
   return { ...data, version };
 }
@@ -129,18 +74,13 @@ export function renderGuide(guide: Guide) {
   const arr = new Map(guide.arrangements.map((a) => [a.id, a]));
   const act = new Map(guide.activities.map((a) => [a.id, a]));
   const name = (id: string) => act.get(arr.get(id)!.activityId)!.name;
-  for (const group of guide.groups) {
+  for (const [index, group] of guide.groups.entries()) {
     const choices = choicesFor(guide, group)
       .filter((c) => !c.selected)
       .map((c) => c.id);
     const linked = new Set(group.selected.flatMap((id) => arr.get(id)!.alternatives ?? []));
-    lines.push(
-      "",
-      "## " + (group.date ? group.date + "　" : "") + group.title,
-      "",
-      group.advice,
-      "",
-    );
+    const day = group.date ?? (guide.mode === "day" ? "第 " + (index + 1) + " 天" : "");
+    lines.push("", "## " + (day ? day + "　" : "") + group.title, "", group.advice, "");
     if (group.selected.length) {
       lines.push(group.unordered ? "**建议顺序，可自由挑选**" : "**建议顺序**", "");
       for (const [index, id] of group.selected.entries()) {
@@ -213,7 +153,7 @@ export function renderGuide(guide: Guide) {
         );
       for (const n of info.notes) lines.push("- **" + n.label + "**　" + n.body);
       // Keep each excerpt independently checkable, but cite adjacent facts together.
-      for (let i = 0; i < info.facts.length; ) {
+      for (let i = 0; i < info.facts.length;) {
         const { kind, sourceId } = info.facts[i]!;
         const claims: string[] = [];
         while (info.facts[i]?.kind === kind && info.facts[i]?.sourceId === sourceId) {
@@ -314,6 +254,8 @@ export async function deliver(
     version = createHash("sha256").update(content).digest("hex");
   } else {
     const guide = assemble({ ...review, draft }, example);
+    if (!guideSchema.safeParse(guide).success)
+      return needsRevision(["静态指南字段或关联无效，请检查时间、来源、地图与安排。"]);
     version = guide.version;
     summary = guide.title + " · 已保存到工作目录。" + (guide.gaps.length ? "部分资料待确认。" : "");
     if (guide.places.length)

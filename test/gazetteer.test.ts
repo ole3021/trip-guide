@@ -83,7 +83,10 @@ test("matching prefers the specified junction over a road and preserves landmark
 test("the reader receives only matched source records and never model coordinates", () => {
   const copy = structuredClone(suzhou);
   const original = copy.draft.places[1]!;
-  copy.draft = draftSchema.parse({ ...copy.draft, places: [{ ...original, point: row }] });
+  copy.draft = draftSchema.parse({
+    ...copy.draft,
+    places: [{ ...original, point: row }, ...copy.draft.places.filter((p) => p !== original)],
+  });
   assert.ok(!("point" in copy.draft.places[0]!));
   delete copy.points;
   const plain = assemble(copy);
@@ -158,7 +161,10 @@ test("reader drops private lookup hints and refuses guessed precision or missing
     { ...p, coordinates: { WGS84, third: GCJ02 } },
   ]) {
     assert.equal(
-      guideSchema.safeParse({ ...guide, places: [{ ...guide.places[1], point: bad }] }).success,
+      guideSchema.safeParse({
+        ...guide,
+        places: guide.places.map((place, i) => (i === 1 ? { ...place, point: bad } : place)),
+      }).success,
       false,
     );
   }

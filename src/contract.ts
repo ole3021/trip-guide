@@ -1,3 +1,4 @@
+import { readerIssues } from "./reader.ts";
 import { pointSchema, type Point } from "./gazetteer.ts";
 import { z } from "@intloom/loom-sdk/zod";
 
@@ -7,6 +8,7 @@ const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const window = z.strictObject({ start: time, end: time });
 const minutes = z.int().min(0).max(1440);
 const date = z.iso.date();
+const day = z.int().positive();
 const mode = z.enum(["day", "area", "free"]);
 
 export const requestIndex = z
@@ -61,12 +63,14 @@ export const briefSchema = z.strictObject({
   mode,
   request: z.enum(["guide", "comparison", "question"]).optional(),
   dates: z.array(date),
+  dayCount: day.optional().describe("仅按天且日期未定时填写总天数，dates 留空"),
   fixed: z.array(
     z.strictObject({
       id,
       name: text,
       evidence: text.describe("原输入或回答中的连续原句，供本地核对"),
       date: date.optional(),
+      day: day.optional().describe("仅按天且日期未定时使用，从 1 起"),
       window: window.optional(),
       entryTime: time.optional().describe("原文只给一个入场时刻时填写，不能推定结束时刻"),
       reserved: z.boolean(),
@@ -74,7 +78,8 @@ export const briefSchema = z.strictObject({
   ),
   limits: z.array(
     z.strictObject({
-      date: date.optional().describe("有日历时按日期，无日期时省略并应用于整段推荐"),
+      date: date.optional().describe("有日历时按日期"),
+      day: day.optional().describe("按天且日期未定时，从 1 起。每天都适用的限制可省略 day"),
       available: window.optional(),
       maxMinutes: minutes
         .min(1)
@@ -227,8 +232,9 @@ export type Review = {
 };
 
 // The reader receives references and display facts, never research text or the user's evidence.
-export const guideSchema = draftSchema.extend({
-  schemaVersion: z.literal(2),
+const guideShape = draftSchema.extend({
+  schemaVersion: z.literal(3),
+  dayCount: day.optional(),
   places: z.array(
     place.omit({ reference: true }).strict().extend({ point: pointSchema.optional() }),
   ),
@@ -237,12 +243,10 @@ export const guideSchema = draftSchema.extend({
   example: z.boolean(),
   availability: z.literal("unknown"),
   groups: z.array(group.extend({ unordered: z.boolean() })).min(1),
-  activities: z
-    .array(activity.extend({ facts: z.array(proof.omit({ quote: true, lastAdmission: true })) }))
-    .min(1),
+  activities: z.array(activity.extend({ facts: z.array(proof.omit({ quote: true })) })).min(1),
   arrangements: z
     .array(
-      arrangement.omit({ fixedId: true, pending: true }).extend({
+      arrangement.omit({ fixedId: true }).extend({
         announcement: announcement
           .omit({ quote: true })
           .extend({
@@ -251,6 +255,7 @@ export const guideSchema = draftSchema.extend({
           .optional(),
         retained: z.boolean(),
         fixedWindow: window.optional(),
+        entryTime: time.optional(),
         booking: z
           .strictObject({ basis: z.enum(["user", "simulated"]), window: window.optional() })
           .optional(),
@@ -267,7 +272,10 @@ export const guideSchema = draftSchema.extend({
   ),
   gaps: z.array(text),
 });
-export type Guide = z.infer<typeof guideSchema>;
+export type Guide = z.infer<typeof guideShape>;
+export const guideSchema = guideShape.superRefine((guide, ctx) => {
+  for (const message of readerIssues(guide)) ctx.addIssue({ code: "custom", message });
+});
 
 // A decision has no route or reader state. Delivery keeps the route format separate.
 export const decisionSchema = z.strictObject({

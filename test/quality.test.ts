@@ -60,7 +60,11 @@ test("entry cutoff constrains first arrival while the visit can last until close
   e.suggested.start = "16:29";
   rule.lastAdmission = "16:30";
   assert.deepEqual(checkGuide(r), []);
-  assert.doesNotMatch(JSON.stringify(guideSchema.parse(assemble(r))), /lastAdmission/);
+  assert.equal(
+    guideSchema.parse(assemble(r)).activities.find((a) => a.id === "display")!.facts[0]!
+      .lastAdmission,
+    "16:30",
+  );
   delete rule.lastAdmission;
   rule.quote = "9:00-17:00";
   rule.claim = "日常开放";
@@ -86,6 +90,7 @@ test("single entry, dates, omissions, proxy statements and unrelated cancellatio
   assert.deepEqual(checkGuide(r), []);
   const arrangement = assemble(r).arrangements.find((a) => a.id === "visit")!;
   assert.match(arrangement.idea, /09:15/);
+  assert.equal(arrangement.entryTime, "09:15");
   assert.equal(arrangement.booking?.window, undefined);
   f.entryTime = "09:30";
   assert.ok(checkGuide(r).length);
@@ -125,7 +130,9 @@ test("a conditional option stays discoverable without being a direct substitute"
   assert.deepEqual(checkGuide(r), []);
   const guide = guideSchema.parse(assemble(r));
   assert.ok(guide.groups[1]!.pool.includes("exhibit"));
-  assert.match(guide.arrangements.find((a) => a.id === "exhibit")!.idea, /核实入场资格/);
+  const option = guide.arrangements.find((a) => a.id === "exhibit")!;
+  assert.match(option.idea, /核实入场资格/);
+  assert.equal(option.pending, a("exhibit").pending);
 });
 
 test("visitor research has separate provenance, with no authority for an admission rule", async () => {

@@ -43,7 +43,7 @@ test("a single question presents independently selectable experiences without a 
   assert.deepEqual(input.trip.decide, decision.decide);
   assert.equal(JSON.stringify(input).includes("内部的验收目标"), false);
   assert.equal(input.brief, undefined);
-  assert.equal(input.reader.schemaVersion, 2);
+  assert.equal(input.reader.schemaVersion, 3);
 });
 
 test("an unrelated booking stays private, while a second explicitly booked visit must be retained", () => {
