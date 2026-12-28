@@ -130,6 +130,12 @@ export function checkGuide({ brief, research, draft }: Review) {
   const hours = new Map<string, Window>();
   for (const activity of activities.values()) {
     if (activity.placeId && !places.has(activity.placeId)) issues.push(activity.id + " 地点不存在");
+    if (activity.features.includes("performance")) {
+      for (const title of (activity.name + " " + activity.summary).match(/《[^》]+》/gu) ?? []) {
+        if (!activity.facts.some((f) => f.kind === "standing" && f.quote.includes(title)))
+          issues.push(activity.id + " 轮换篇目应放在有日期依据的公告中");
+      }
+    }
     for (const fact of activity.facts) {
       verify(activity.id, fact.sourceId, fact);
       const h = fact.hours;
@@ -155,6 +161,7 @@ export function checkGuide({ brief, research, draft }: Review) {
   for (const [i, group] of draft.groups.entries()) {
     if (group.date !== brief.dates[i]) issues.push(group.id + " 日期与意图不符");
     const limits = brief.limits.find((limit) => limit.date === group.date);
+    const free = brief.mode === "free" || group.unordered;
     const selected = new Set(group.selected);
     if (
       selected.size !== group.selected.length ||
@@ -195,7 +202,10 @@ export function checkGuide({ brief, research, draft }: Review) {
           !selected.has(id) ||
           kept.has(a.fixedId) ||
           (req.date && req.date !== group.date) ||
-          !activity?.name.includes(req.name)
+          (!activity?.name.includes(req.name) &&
+            !a.announcement?.details.some(
+              (d) => d.claim.includes(req.name) && d.quote.includes(req.name),
+            ))
         ) {
           issues.push(id + " 已定事项的名称、日期或首选状态不符");
         }
@@ -203,6 +213,7 @@ export function checkGuide({ brief, research, draft }: Review) {
       }
       if (!dated && (a.suggested || a.session || a.announcement || req?.window))
         issues.push(id + " 无日期清单不应编造时段");
+      if (free && a.suggested) issues.push(id + " 自由清单不应强排建议时段");
       if (a.suggested && a.suggested.start >= a.suggested.end) issues.push(id + " 建议时段无效");
       if (a.suggested && minutes(a.suggested.end) - minutes(a.suggested.start) < a.durationMinutes)
         issues.push(id + " 建议时长不够完成体验");
@@ -262,7 +273,12 @@ export function checkGuide({ brief, research, draft }: Review) {
           (choice.session &&
             (minutes(choice.session.start) < start || minutes(choice.session.end) > end))
         )
-          issues.push(id + " 与备选 " + other + " 时段不兼容");
+          issues.push(
+            id +
+              " 与备选 " +
+              other +
+              " 时段不兼容。须留足停留时间并覆盖完整场次。灵活备选可省略建议时段，保留真实开放和场次限制。",
+          );
       }
     }
 
@@ -271,7 +287,8 @@ export function checkGuide({ brief, research, draft }: Review) {
 
     for (const [position, id] of group.selected.entries()) {
       const a = arrangements.get(id);
-      if (!a) continue;
+      // A checklist need not fit every suggestion into a single walk.
+      if (!a || (free && !a.fixedId)) continue;
       const activity = activities.get(a.activityId);
       const area = activity?.placeId && places.get(activity.placeId)?.area;
       if (area) {

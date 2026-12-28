@@ -33,11 +33,11 @@ Run `bun run handoff` to write the sample `guide.md`, `guide.json` and JSON Sche
 
 ### Recommendations and choices
 
-Resolve each group's `pool` and `selected` against arrangement IDs. Each arrangement belongs to exactly one pool. The order in `selected` is always the suggested order, even for `unordered: true`, which signals a free choice. Only `day` groups have dates. The `area` and `free` modes leave the calendar open.
+Resolve each group's `pool` and `selected` against arrangement IDs. Each arrangement belongs to exactly one pool. The order in `selected` is always the suggested order. A checklist (`unordered: true`) omits suggested clock times and lets the reader choose any subset. A confirmed booking or published session still carries its own time. Only `day` groups have dates. The `area` and `free` modes leave the calendar open.
 
 A recommended arrangement may list distinct `alternatives` from the same pool outside `selected`. The same candidate can appear on several lists. Other extras can be available only through the pool. Each activity carries its own `risks` and `check`. An alternative may share a limitation with the original. The reader decides whether to switch or add it.
 
-A reader edit is a distinct ordered subset of one pool. Omission restores the recommendation and an empty array explicitly clears it. Keep the original separate. Reordering or removing a visit changes neither its times nor any reservation. No route recalculation takes place.
+Keep reader edits separate from the original recommendation. Omission restores the recommendation and an empty array explicitly clears it. When two lists offer the same arrangement, show its current selection state before adding it again. Two visits to the same activity can have different arrangement IDs. Reordering or removing a visit changes neither its times nor any reservation. No route recalculation takes place.
 
 ### Features and filtering
 
@@ -61,8 +61,10 @@ Each activity has a stable name, short summary, rationale, instructions and prac
 
 Only an arrangement can have a dated `announcement`. Its `first` and `last` are inclusive, with the same date for a single day. The notice carries a source, details such as program and price, and a caveat. Each detail needs its own excerpt from that source. An optional `session` must match a complete time range in the dated excerpt. Local `suggested` times may include early arrival. A `booking` records a user or simulated basis and an optional entry window. A retained entry constraint without a booking uses `fixedWindow`.
 
-`checkCommitments` compares commitments with original statements. `checkGuide` checks the recommended sequence, transfers, returns, walking limits and cited evidence. For each linked choice, it intersects known visit windows with opening hours and daily availability. The candidate's duration and any full published session must fit. Missing times remain unknown. The Agent evaluates local context and participation requirements. The checks cannot infer unstated restrictions, verify travel estimates or establish the meaning of every sentence.
+`checkCommitments` compares commitments with original statements. A specific requested work can match a dated announcement when the claim and its source excerpt both name it. The reusable activity keeps its general title.
+
+`checkGuide` checks the recommended sequence, transfers, returns, walking limits and cited evidence. A checklist checks the individual options and retained commitments without assuming every option will be visited. For each linked choice, it intersects known visit windows with opening hours and daily availability. The candidate's duration and any full published session must fit. Missing times remain unknown. The Agent evaluates local context and participation requirements. The checks cannot infer unstated restrictions, verify travel estimates or establish the meaning of every sentence.
 
 Search snippets only identify pages to read. Discovery precedes targeted checks of activities and alternatives, including revisions, with a bounded number of public pages. Excerpts establish provenance. Live availability remains unknown.
 
-The fixture in `src/suzhou.ts` contains eight activities and nine arrangements. Its three pools of 2, 5 and 2 choices support 8,150 ordered selections including empty days. The test enumerates them without implementing a reader, sharing service or short-code protocol.
+The fixture in `src/suzhou.ts` contains eight activities and nine arrangements. Its three pools of 2, 5 and 2 choices support 8,150 ordered selections including empty days when each arrangement is selected at most once. The test enumerates these combinations without implementing a reader, sharing service or short-code protocol.

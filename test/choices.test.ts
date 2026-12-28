@@ -125,6 +125,9 @@ test("a dated program never leaks to the same activity on another date or the sh
   assert.match(prose, /2026-06-01 至 2026-06-15.*黄金印.*\[\^show\].*水牌/);
   assert.match(prose, /听不懂苏州话怎么办/);
   assert.match(prose, /明末清初.*方言.*评话.*弹词/s);
+  // Both visits explain the art form. The dated program appears only once.
+  assert.equal(prose.match(/\[\^heritage\](?!:)/g)?.length, 2);
+  assert.equal(prose.match(/黄金印/g)?.length, 1);
   assert.match(prose, /休憩 · 品茶/);
   assert.doesNotMatch(
     JSON.stringify(guide.activities.find((a) => a.id === "break")),
@@ -138,6 +141,18 @@ test("a dated program never leaks to the same activity on another date or the sh
     false,
   );
   copy.draft.activities[4]!.name = "看《书场旧影》主题展";
+  assert.deepEqual(checkGuide(copy), []);
+});
+
+test("a missing announcement cannot be bypassed by naming an unsupported play in a performance", () => {
+  const copy = structuredClone(suzhou);
+  const stop = copy.draft.arrangements.find((a) => a.id === "listen")!;
+  delete stop.announcement;
+  delete stop.session;
+  const story = copy.draft.activities.find((a) => a.id === stop.activityId)!;
+  story.name = "听《黄金印》";
+  assert.match(checkGuide(copy).join(" "), /篇目/);
+  story.name = "听一回苏州评弹";
   assert.deepEqual(checkGuide(copy), []);
 });
 
@@ -224,3 +239,54 @@ for (const [name, edit, pattern] of [
     assert.match(checkGuide(r).join(" "), pattern);
   });
 }
+
+test("a requested performance can be retained by the dated program without becoming an activity title", () => {
+  const copy = structuredClone(suzhou);
+  const stop = copy.draft.arrangements.find((a) => a.id === "listen")!;
+  stop.fixedId = "program";
+  copy.brief.fixed.push({
+    id: "program",
+    name: "《黄金印》",
+    evidence: "周六想听的只有《黄金印》",
+    date: "2026-06-06",
+    reserved: false,
+  });
+  assert.deepEqual(checkGuide(copy), []);
+  const guide = assemble(copy);
+  assert.equal(guide.arrangements.find((a) => a.id === stop.id)!.retained, true);
+  assert.doesNotMatch(JSON.stringify(guide.activities), /黄金印/);
+  stop.announcement!.details = stop.announcement!.details.filter(
+    (d) => !d.claim.includes("黄金印"),
+  );
+  assert.match(checkGuide(copy).join(" "), /已定事项/);
+});
+
+test("a checklist preserves the recommendation order without requiring every activity to fit in one walk", () => {
+  const copy = structuredClone(suzhou);
+  const saturday = copy.draft.groups[1]!;
+  saturday.unordered = true;
+  assert.match(checkGuide(copy).join(" "), /自由清单/);
+  for (const row of copy.draft.arrangements) {
+    if (saturday.pool.includes(row.id)) delete row.suggested;
+  }
+  copy.brief.limits[0]!.maxWalkingMinutes = 40;
+  assert.deepEqual(checkGuide(copy), []);
+  const guide = assemble(copy);
+  assert.deepEqual(guide.groups[1]!.selected, ["visit", "listen", "afternoon"]);
+  copy.brief.limits[0]!.maxWalkingMinutes = 30;
+  assert.match(checkGuide(copy).join(" "), /步行/);
+});
+
+test("a small overlap or a long unscheduled stop cannot fill a shorter suggestion", () => {
+  const copy = structuredClone(suzhou);
+  const morning = copy.draft.arrangements.find((a) => a.id === "visit")!;
+  const tea = copy.draft.arrangements.find((a) => a.id === "tea")!;
+  for (const row of copy.draft.arrangements) delete row.alternatives;
+  morning.alternatives = [tea.id];
+  tea.suggested = { start: "11:10", end: "12:20" };
+  assert.match(checkGuide(copy).join(" "), /visit 与备选 tea/);
+  delete tea.suggested;
+  assert.deepEqual(checkGuide(copy), []);
+  tea.durationMinutes = 160;
+  assert.match(checkGuide(copy).join(" "), /visit 与备选 tea/);
+});

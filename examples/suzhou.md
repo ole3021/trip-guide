@@ -17,7 +17,9 @@
 
 今天只留一个街区。拍够就吃饭，游船看排队再定。
 
-**建议顺序**　山塘 · 等灯亮，别等天黑
+**建议顺序**
+
+1. 18:30　山塘 · 等灯亮，别等天黑
 
 ### 山塘 · 等灯亮，别等天黑
 
@@ -59,7 +61,11 @@
 
 上午在东北街，出馆后往平江方向走。午间留出近两小时给吃饭、转场与买票。
 
-**建议顺序**　苏博本馆 · 借一扇窗读园林 → 在书场听一回苏州评弹 → 平江路 · 一条河的两种速度
+**建议顺序**
+
+1. 09:15　苏博本馆 · 借一扇窗读园林
+2. 13:00　在书场听一回苏州评弹　｜　备选 评弹展览 · 看说书人的手边物、在平江路支巷喝一壶茶
+3. 16:00　平江路 · 一条河的两种速度　｜　备选 在平江路支巷喝一壶茶
 
 ### 苏博本馆 · 借一扇窗读园林
 
@@ -75,33 +81,28 @@
 
 - **时间参考**　步行合计约 35 分钟（含游玩）
 - **少看一点**　给最后一件作品留十分钟。若动线调整，改看走廊里明暗如何转换，别为了某个角度逆行。
-- **常规规则**　本馆按实名和时段预约。 [^museum]
-- **常规规则**　个人预约窗口为七天，含操作当天。 [^museum]
+- **常规规则**　本馆按实名和时段预约。 个人预约窗口为七天，含操作当天。 [^museum]
 - **限制**　需核实本人入场资格；可能临时闭馆
 - **再确认**　到馆前向苏博核实预约记录、证件要求和临时闭馆通知。
 
 ### 在书场听一回苏州评弹
 
-演出　｜　坐进书场，听说书人用苏州话从讲故事转到扮演故事里的人。
+演出　｜　听说书人用苏州话讲故事，看一个转身如何让旁白变成角色对白。
 
 建议 13:00–15:30　｜　公告场次 13:30–15:30　｜　约 120 分钟　｜　中国苏州评弹博物馆 · 中张家巷 3 号，书场与展览分别确认 [^venue-area]
 
-**当期公告（2026-06-01 至 2026-06-15）**　本期为长篇弹词《黄金印》。 普通票每人 10 元，状元桌 20 元。 现场购票。 [^show] 现场购票不保证有座，临时换目以书场水牌为准。
+**当期公告（2026-06-01 至 2026-06-15）**　本期为长篇弹词《黄金印》。 普通票每人 10 元，状元桌 20 元。 现场购票。 [^show] 现场购票不保证有座，剧目如有调整，以书场水牌为准。
 
-午饭后先确认有没有座，再决定如何用这两小时。
+建议提前半小时到书场，先看门口的水牌，问清这场还有没有座。
 
-**为什么去**　喜欢听人讲故事，或好奇一个人如何演出几个人的争执，现场看眼神和手势尤其有趣。方言和长篇中途入戏都有门槛，若想听清每个情节，最好先读故事梗概。
+**为什么去**　喜欢听人讲故事，可以留意说书人怎样用眼神和手势演出几个人的争执。不熟悉苏州话，又从长篇中途听起，可能会错过情节和笑点。想跟上故事，购票前先问有没有文字梗概。
 
 **怎么玩**　先问今天讲到哪一回、主要人物是谁。挑一个人物，记住说书人演他时身体朝哪边、语速多快。等他转过脸、停一拍，再听听此刻是谁在说话。
 
-- **也可选择**　评弹展览 · 看说书人的手边物 / 在平江路支巷喝一壶茶
 - **时间参考**　转场预留 40 分钟，步行合计约 20 分钟（含游玩）
 - **听不懂苏州话怎么办**　从两个人对答的地方听起，猜猜是谁先急起来。听到唱段时，留意最后一个字拖了多久，转回说话时情绪有没有变。
-- **一定能听到唱吗**　先看水牌上写的是评话还是弹词。想听唱腔，可以向书场问清当日这一回有哪些唱段。
-- **背景**　苏州评弹形成于明末清初。 [^heritage]
-- **背景**　苏州评弹用苏州方言表演。 [^heritage]
-- **背景**　评话以说为主，不唱。 [^heritage]
-- **背景**　弹词在叙述中穿插演唱。 [^heritage]
+- **一定能听到唱吗**　先看水牌。评话只说不唱，弹词有说有唱。喜欢唱腔的话，可以向书场问清当日这一回有哪些唱段。
+- **背景**　苏州评弹形成于明末清初。 艺人用苏州方言讲故事。 评话也叫“大书”，只说不唱。 弹词也叫“小书”，在叙述中穿插演唱。 [^heritage]
 - **限制**　书场座位有限；整馆闭馆也影响听书
 - **再确认**　出发前向书场问演出和入场办法，到场看水牌核对篇目。展厅和书场分别确认。
 
@@ -117,7 +118,6 @@
 
 **怎么玩**　在桥头侧面的公共空地站定，先沿河取纵深，再退到巷口借门框收窄画面。等一把伞或一道船纹进入空处。
 
-- **也可选择**　在平江路支巷喝一壶茶
 - **时间参考**　转场预留 20 分钟，步行合计约 35 分钟（含游玩）
 - **拍法**　先用手机一倍镜头把屋檐放在上三分之一，再用两倍只取水中倒影。人多时拍伞影和脚步，避开正脸。
 - **分寸**　别在桥面支架或挡住巷口。雨后石板容易滑，改到平地取景。
@@ -165,7 +165,9 @@
 
 建议只挑一段，按返程时间预留取行李和到站的余量。
 
-**建议顺序**　北寺塔与桃花坞 · 让塔慢慢消失
+**建议顺序**
+
+1. 08:30　北寺塔与桃花坞 · 让塔慢慢消失
 
 ### 北寺塔与桃花坞 · 让塔慢慢消失
 
@@ -207,24 +209,24 @@
 
 ## 查证入口
 
-[^show]: [visitsz.wglj.suzhou.com.cn](<https://visitsz.wglj.suzhou.com.cn/festival-detail.aspx?id=2026052816295301>) · 读取于 2026-12-28T04:35:10Z（正文截取）
+[^show]: [visitsz.wglj.suzhou.com.cn](<https://visitsz.wglj.suzhou.com.cn/festival-detail.aspx?id=2026052816295301>) · 读取于 2026-12-28T04:33:29.194Z（正文截取）
 
-[^heritage]: [szfy.wglj.suzhou.com.cn](<https://szfy.wglj.suzhou.com.cn/index.php/fy-project/6>) · 读取于 2026-12-28T04:35:10Z（正文截取）
+[^heritage]: [szfy.wglj.suzhou.com.cn](<https://szfy.wglj.suzhou.com.cn/index.php/fy-project/6>) · 读取于 2026-12-28T04:33:48.087Z（正文截取）
 
-[^museum]: [www.szmuseum.com](<https://www.szmuseum.com/News/Index/OpenGuide>) · 读取于 2026-12-28T03:12:19.206Z（正文截取）
+[^museum]: [www.szmuseum.com](<https://www.szmuseum.com/News/Index/OpenGuide>) · 读取于 2026-12-28T04:33:29.308Z（正文截取）
 
-[^canal]: [water.suzhou.gov.cn](<https://water.suzhou.gov.cn/slj/gsq/202512/f62cb034b64749a780f78ca7a50f824a.shtml>) · 读取于 2026-12-28T03:12:19.453Z（正文截取）
+[^canal]: [water.suzhou.gov.cn](<https://water.suzhou.gov.cn/slj/gsq/202512/f62cb034b64749a780f78ca7a50f824a.shtml>) · 读取于 2026-12-28T04:33:29.191Z（正文截取）
 
-[^tower]: [dfzb.suzhou.gov.cn](<https://dfzb.suzhou.gov.cn/dfzb/xfz/201106/e06dc6a18bef497db2d341fb711a7a26.shtml>) · 读取于 2026-12-28T03:18:42.833Z（正文截取）
+[^tower]: [dfzb.suzhou.gov.cn](<https://dfzb.suzhou.gov.cn/dfzb/xfz/201106/e06dc6a18bef497db2d341fb711a7a26.shtml>) · 读取于 2026-12-28T04:33:30.106Z（正文截取）
 
-[^boat]: [wglj.suzhou.gov.cn](<https://wglj.suzhou.gov.cn/szwhgdhlyj/yeguang/202609/e247690defab4fa789a49d4b194bd997.shtml>) · 读取于 2026-12-28T03:18:42.983Z（正文截取）
+[^boat]: [wglj.suzhou.gov.cn](<https://wglj.suzhou.gov.cn/szwhgdhlyj/yeguang/202609/e247690defab4fa789a49d4b194bd997.shtml>) · 读取于 2026-12-28T04:33:30.137Z（正文截取）
 
-[^venue]: [visitsz.wglj.suzhou.com.cn](<https://visitsz.wglj.suzhou.com.cn/venue-detail.aspx?id=45>) · 读取于 2026-12-28T03:12:19.098Z（正文截取）
+[^venue]: [visitsz.wglj.suzhou.com.cn](<https://visitsz.wglj.suzhou.com.cn/venue-detail.aspx?id=45>) · 读取于 2026-12-28T04:33:29.261Z（正文截取）
 
-[^museum-area]: [www.wikidata.org](<https://www.wikidata.org/wiki/Special:EntityData/Q998042.json>) · 读取于 2026-12-28T03:16:28.491Z（正文截取）
+[^museum-area]: [www.wikidata.org](<https://www.wikidata.org/wiki/Special:EntityData/Q998042.json>) · 读取于 2026-12-28T04:33:29.708Z（正文截取）
 
-[^venue-area]: [zh.wikipedia.org](<https://zh.wikipedia.org/wiki/苏州评弹博物馆>) · 读取于 2026-12-28T03:16:51.357Z（正文截取）
+[^venue-area]: [zh.wikipedia.org](<https://zh.wikipedia.org/wiki/苏州评弹博物馆>) · 读取于 2026-12-28T04:33:29.320Z（正文截取）
 
-[^canal-area]: [www.wikidata.org](<https://www.wikidata.org/wiki/Special:EntityData/Q10281548.json>) · 读取于 2026-12-28T03:16:29.508Z（正文截取）
+[^canal-area]: [www.wikidata.org](<https://www.wikidata.org/wiki/Special:EntityData/Q10281548.json>) · 读取于 2026-12-28T04:33:29.580Z（正文截取）
 
-[^tower-area]: [www.wikidata.org](<https://www.wikidata.org/wiki/Special:EntityData/Q836041.json>) · 读取于 2026-12-28T03:16:29.161Z（正文截取）
+[^tower-area]: [www.wikidata.org](<https://www.wikidata.org/wiki/Special:EntityData/Q836041.json>) · 读取于 2026-12-28T04:33:29.591Z（正文截取）

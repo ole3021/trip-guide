@@ -146,7 +146,10 @@ for (const mode of ["free", "area"] as const) {
     const g = assemble(r);
     assert.doesNotMatch(JSON.stringify(g), /"date"|"suggested"|"session"|"booking"/);
     assert.ok(renderGuide(g).includes(g.activities[0]!.how));
-    assert.match(renderGuide(g), /建议顺序.*借一扇窗读园林.*听一回苏州评弹.*两种速度/);
+    assert.match(
+      renderGuide(g),
+      /建议顺序.*\n\n1\. .*借一扇窗读园林\n2\. .*听一回苏州评弹.*备选 .*评弹展览.*茶\n3\. .*两种速度.*备选 .*茶/,
+    );
     if (mode === "free") assert.doesNotMatch(renderGuide(g), / → /);
     r.draft.arrangements[0]!.suggested = { start: "12:00", end: "13:00" };
     assert.match(checkGuide(r).join(" "), /无日期/);

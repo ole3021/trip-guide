@@ -124,14 +124,14 @@ export function renderGuide(guide: Guide) {
       "",
     );
     if (group.selected.length) {
-      const free = group.unordered;
-      lines.push(
-        "**" +
-          (free ? "建议顺序，可自由挑选" : "建议顺序") +
-          "**　" +
-          group.selected.map(name).join(free ? " · " : " → "),
-        "",
-      );
+      lines.push(group.unordered ? "**建议顺序，可自由挑选**" : "**建议顺序**", "");
+      for (const [index, id] of group.selected.entries()) {
+        const { suggested, alternatives } = arr.get(id)!;
+        const time = suggested ? suggested.start + "　" : "";
+        const options = alternatives ? "　｜　备选 " + alternatives.map(name).join("、") : "";
+        lines.push(`${index + 1}. ${time}${name(id)}${options}`);
+      }
+      lines.push("");
     }
     for (const id of [...group.selected, ...choices]) {
       const a = arr.get(id)!;
@@ -179,23 +179,28 @@ export function renderGuide(guide: Guide) {
         );
       }
       lines.push(a.idea, "", "**为什么去**　" + info.why, "", "**怎么玩**　" + info.how, "");
-      if (a.alternatives) lines.push("- **也可选择**　" + a.alternatives.map(name).join(" / "));
       if (a.returnReason) lines.push("- **推荐理由**　" + a.returnReason);
-      if ((group.selected.includes(id) && a.transferMinutes) || a.walkingMinutes)
+      const transfer = !group.unordered && group.selected.includes(id) && a.transferMinutes;
+      if (transfer || a.walkingMinutes)
         lines.push(
           "- **时间参考**　" +
             [
-              group.selected.includes(id) && a.transferMinutes
-                ? "转场预留 " + a.transferMinutes + " 分钟"
-                : "",
+              transfer ? "转场预留 " + transfer + " 分钟" : "",
               a.walkingMinutes ? "步行合计约 " + a.walkingMinutes + " 分钟（含游玩）" : "",
             ]
               .filter(Boolean)
               .join("，"),
         );
       for (const n of info.notes) lines.push("- **" + n.label + "**　" + n.body);
-      for (const f of info.facts)
-        lines.push("- **" + kinds[f.kind] + "**　" + f.claim + " [^" + f.sourceId + "]");
+      // Keep each excerpt independently checkable, but cite adjacent facts together.
+      for (let i = 0; i < info.facts.length; ) {
+        const { kind, sourceId } = info.facts[i]!;
+        const claims: string[] = [];
+        while (info.facts[i]?.kind === kind && info.facts[i]?.sourceId === sourceId) {
+          claims.push(info.facts[i++]!.claim);
+        }
+        lines.push("- **" + kinds[kind] + "**　" + claims.join(" ") + " [^" + sourceId + "]");
+      }
       if (info.risks.length) lines.push("- **限制**　" + info.risks.join("；"));
       lines.push("- **再确认**　" + info.check, "");
     }
