@@ -8,8 +8,8 @@
     "test": "node --test test/*.test.ts",
     "build": "intloom loom build",
     "test:kernel": "node test/kernel.mjs",
-    "check": "tsc && node --test test/*.test.ts && intloom loom inspect . && intloom loom build . && node test/kernel.mjs && node scripts/handoff.ts",
-    "handoff": "node scripts/handoff.ts"
+    "check": "tsc && node --test test/*.test.ts && intloom loom inspect . && intloom loom build . && node test/kernel.mjs && bun run handoff",
+    "handoff": "node scripts/handoff.ts && bun build src/guide.ts --target browser --minify --outfile .local/handoff/reader.mjs && node test/consumer.mjs"
   },
   "dependencies": {
     "@intloom/loom-sdk": "0.9.0",

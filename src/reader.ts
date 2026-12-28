@@ -1,11 +1,11 @@
 import type { Brief, Guide } from "./contract.ts";
 import { applies, closingEntry } from "./evidence.ts";
-import { publicSource } from "./research.ts";
+import { publicSource, publicTextIssues } from "./public.ts";
 import { itinerary, minutes, type Admission } from "./schedule.ts";
 
 // The reader can replay the same route checks without the traveler's private limits.
 export function readerIssues(guide: Omit<Guide, "version">, limits: Brief["limits"] = []) {
-  const issues: string[] = [];
+  const issues = publicTextIssues(guide);
   function index<T extends { id: string }>(rows: T[], label: string) {
     const map = new Map(rows.map((item) => [item.id, item]));
     if (rows.length !== map.size) issues.push(label + " ID 重复");
@@ -90,7 +90,13 @@ export function readerIssues(guide: Omit<Guide, "version">, limits: Brief["limit
         (window && (a.entryTime || window.start >= window.end))
       )
         issues.push(id + " 保留状态或预约入场约束不符");
-      if (!dated && (a.suggested || a.session || a.announcement || window || a.entryTime))
+      if (
+        !dated &&
+        (a.suggested ||
+          a.session ||
+          a.announcement ||
+          (guide.mode !== "day" && (window || a.entryTime)))
+      )
         issues.push(id + " 无日期清单不应编造时段");
       if (group.unordered && a.suggested) issues.push(id + " 自由清单不应强排建议时段");
       if (a.suggested && minutes(a.suggested.end) - minutes(a.suggested.start) < a.durationMinutes)

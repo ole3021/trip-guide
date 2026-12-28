@@ -1,6 +1,6 @@
 import library, { type Gcoord } from "gcoord";
-import { z } from "@intloom/loom-sdk/zod";
-import { publicSource, safeText } from "./research.ts";
+import { z } from "zod";
+import { publicSource, safeText } from "./public.ts";
 
 const label = z
   .string()

@@ -5,9 +5,12 @@ import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { resolve, join } from "node:path";
 import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 const build = resolve(process.argv[2] ?? "dist");
+const { guideSchema } = await import(pathToFileURL(join(build, "src/contract.js")));
+const { renderGuide } = await import(pathToFileURL(join(build, "src/deliver.js")));
 const root = await mkdtemp(join(tmpdir(), "trip-guide-"));
 const work = join(root, "work");
 const file = join(root, "notes.md");
@@ -67,7 +70,17 @@ async function cli(...args) {
     if (err.code !== 3) throw new Error(err.stdout ?? err.message, { cause: err });
     return err;
   });
-  return JSON.parse(result.stdout);
+  const value = JSON.parse(result.stdout);
+  const output = value.result?.outcome;
+  const data = output?.files?.find((file) => file.path.endsWith("/guide.json"));
+  if (data) {
+    // Exercise only the two files available to the reader, including after a resumed Run.
+    const guide = guideSchema.parse(JSON.parse(await readFile(data.path, "utf8")));
+    assert.equal(guide.version, output.value.data.version);
+    const text = output.files.find((file) => file.path.endsWith("/guide.md"));
+    assert.equal(renderGuide(guide), await readFile(text.path, "utf8"));
+  }
+  return value;
 }
 
 try {
@@ -614,8 +627,69 @@ try {
     assert.doesNotMatch(await readFile(path, "utf8"), /家常菜|晚餐我自理/);
   assert.equal(replies.length, 0);
   assert.equal(requests.length, 72);
+  // Two visits can share an activity without sharing a date or a time slot.
+  const weekend = structuredClone(draft);
+  const condition = "开放范围确认后再去栈桥";
+  weekend.arrangements.push(
+    { ...draft.arrangements[0], id: "again", idea: "在另一段岸边找不同角度" },
+    { ...draft.arrangements[0], id: "pier", idea: "沿栈桥拍水纹", pending: condition },
+  );
+  weekend.groups.push({
+    id: "east",
+    title: "东岸",
+    advice: "可以自由挑选",
+    pool: ["again", "pier"],
+    selected: ["again"],
+    unordered: true,
+  });
+  replies.push(
+    {
+      requests: indexed("两天水边摄影"),
+      summary: "两天水边摄影",
+      scenes: [],
+      firstChoice: "湖边",
+      tradeoff: "留意天气",
+    },
+    {
+      ...both,
+      needs: intent("两天水边摄影"),
+      purpose: "连续两天在湖边拍水面倒影",
+      mode: "day",
+      dayCount: 2,
+      limits: [{ maxMinutes: 45 }],
+    },
+    { primary: "两天分别拍不同的岸线", comparisons: [] },
+    draft,
+    weekend,
+    {
+      checks: [
+        {
+          id: "photo",
+          outcome: "fulfilled",
+          evidence: weekend.arrangements.map(({ id }) => ({
+            target: "arrangement-" + id,
+            quote: "拍倒影",
+          })),
+        },
+      ],
+      issues: [],
+    },
+  );
+  const undated = (
+    await run("main", "--prompt", "两天水边摄影，日期未定，每天最多45分钟，按天列出，不用再问。")
+  ).result.outcome;
+  assert.equal(undated.value.data.status, "saved", JSON.stringify(undated.value));
+  const days = JSON.parse(
+    await readFile(undated.files.find((file) => file.path.endsWith(".json")).path, "utf8"),
+  );
+  assert.equal(days.mode, "day");
+  assert.equal(days.groups.length, 2);
+  assert.ok(days.groups.every((g) => !g.date));
+  assert.equal(days.arrangements.find((a) => a.id === "pier").pending, condition);
+  assert.equal(replies.length, 0);
+  assert.equal(requests.length, 78);
   console.log(
-    "Verified three sample Runs, twelve main Runs, preference controls and 72 scripted replies.",
+    "Verified three sample Runs, thirteen main Runs, preference controls and 78 scripted replies.",
   );
 } finally {
   server.close();

@@ -23,6 +23,11 @@ test("a standalone reader rejects invalid relationships using only public fields
   const sample = JSON.stringify(assemble(suzhou, true));
   const changes: Record<string, (g: Guide) => void> = {
     "obsolete schema": (g) => Object.assign(g, { schemaVersion: 2 }),
+    "private credentials": (g) => (g.intro = "订单号 PRIVATE-123"),
+    "unsupported booking": (g) => (g.groups[0]!.advice = "已经预约"),
+    "unsupported availability": (g) => (g.activities[0]!.how = "保证有票"),
+    "unknown pool member": (g) => g.groups[0]!.pool.push("missing"),
+    "unknown recommendation": (g) => (g.groups[0]!.selected = ["missing"]),
     "missing place": (g) => g.places.pop(),
     "orphan place": (g) => g.places.push({ ...g.places[0]!, id: "unused" }),
     "unknown activity": (g) => (g.arrangements[0]!.activityId = "missing"),
@@ -46,6 +51,8 @@ test("a standalone reader rejects invalid relationships using only public fields
     "late arrival": (g) => (g.arrangements[2]!.suggested!.start = "10:01"),
     "entry plus window": (g) => (g.arrangements[2]!.entryTime = "09:15"),
     "wrong basis": (g) => (g.arrangements[2]!.booking!.basis = "user"),
+    "early cutoff": (g) => (g.activities[4]!.facts[0]!.lastAdmission = "08:30"),
+    "inconsistent cutoff": (g) => (g.activities[4]!.facts[0]!.lastAdmission = "16:00"),
     "dropped cutoff": (g) => delete g.activities[4]!.facts[0]!.lastAdmission,
     "impossible transfer": (g) => (g.arrangements[6]!.transferMinutes = 55),
     "impossible replacement": (g) => (g.arrangements[4]!.durationMinutes = 240),
@@ -137,4 +144,61 @@ test("numbered days cannot drift, mix calendars or carry dated programs", () => 
     change(review);
     assert.ok(checkGuide(review).length);
   }
+});
+
+test("a retained entry on a numbered day survives without a fabricated date or end time", () => {
+  const review = undated();
+  const name = review.draft.activities[0]!.name;
+  review.brief.fixed = [
+    {
+      id: "entry",
+      name,
+      evidence: "第一天16:00去" + name,
+      reserved: false,
+      day: 1,
+      entryTime: "16:00",
+    },
+  ];
+  review.draft.arrangements[0]!.fixedId = "entry";
+  assert.deepEqual(checkGuide(review), []);
+  const guide = guideSchema.parse(assemble(review));
+  const first = guide.arrangements[0]!;
+  assert.equal(first.entryTime, "16:00");
+  assert.ok(!first.booking && !first.fixedWindow && !first.suggested && !guide.groups[0]!.date);
+  assert.equal(renderGuide(guide).match(/保留入场时刻 16:00/g)?.length, 1);
+  review.brief.fixed[0]!.day = 2;
+  assert.match(checkGuide(review).join(), /已定事项/);
+});
+
+test("a flexible start absorbs waiting before a fixed visit, but two fixed visits cannot move", () => {
+  const review = undated();
+  const { draft, brief } = review;
+  brief.dayCount = 1;
+  brief.limits = [{ maxMinutes: 115 }];
+  draft.groups.splice(1);
+  const group = draft.groups[0]!;
+  group.pool.push("night");
+  group.selected.push("night");
+  const lock = (index: number, entryTime: string) => {
+    const visit = draft.arrangements[index]!;
+    const name = draft.activities[index]!.name;
+    visit.fixedId = visit.id;
+    brief.fixed.push({
+      id: visit.id,
+      name,
+      evidence: name + entryTime,
+      entryTime,
+      reserved: false,
+      day: 1,
+    });
+  };
+  lock(1, "15:00");
+  assert.deepEqual(checkGuide(review), []);
+  brief.limits[0]!.maxMinutes = 114;
+  assert.match(checkGuide(review).join(), /总时长/);
+  lock(0, "11:00");
+  brief.limits[0]!.maxMinutes = 279;
+  assert.match(checkGuide(review).join(), /总时长/);
+  brief.limits[0]!.maxMinutes = 280;
+  assert.deepEqual(checkGuide(review), []);
 });

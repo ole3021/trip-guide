@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assemble, deliver } from "../src/deliver.ts";
+import { assemble, deliver, renderGuide } from "../src/deliver.ts";
 import { guideSchema, decisionSchema } from "../src/contract.ts";
 import { safeText, clean, researchTrip } from "../src/research.ts";
 import { checkGuide, checkCommitments, checkDocument } from "../src/validate.ts";
@@ -89,7 +89,8 @@ test("single entry, dates, omissions, proxy statements and unrelated cancellatio
   assert.deepEqual(checkCommitments(r.brief, [f.evidence]), []);
   assert.deepEqual(checkGuide(r), []);
   const arrangement = assemble(r).arrangements.find((a) => a.id === "visit")!;
-  assert.match(arrangement.idea, /09:15/);
+  assert.doesNotMatch(arrangement.idea, /09:15/);
+  assert.match(renderGuide(assemble(r)), /保留入场时刻 09:15/);
   assert.equal(arrangement.entryTime, "09:15");
   assert.equal(arrangement.booking?.window, undefined);
   f.entryTime = "09:30";
@@ -131,7 +132,8 @@ test("a conditional option stays discoverable without being a direct substitute"
   const guide = guideSchema.parse(assemble(r));
   assert.ok(guide.groups[1]!.pool.includes("exhibit"));
   const option = guide.arrangements.find((a) => a.id === "exhibit")!;
-  assert.match(option.idea, /核实入场资格/);
+  assert.doesNotMatch(option.idea, /核实入场资格/);
+  assert.equal(renderGuide(guide).match(/核实入场资格/g)?.length, 1);
   assert.equal(option.pending, a("exhibit").pending);
 });
 

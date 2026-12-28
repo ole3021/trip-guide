@@ -1,6 +1,6 @@
 import { readerIssues } from "./reader.ts";
 import { pointSchema, type Point } from "./gazetteer.ts";
-import { z } from "@intloom/loom-sdk/zod";
+import { z } from "zod";
 
 export const text = z.string().trim().min(1);
 const id = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/);

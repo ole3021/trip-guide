@@ -3,7 +3,7 @@ import { reviewAdvice } from "./editorial.ts";
 import { readerIssues } from "./reader.ts";
 import { projectGuide } from "./projection.ts";
 import { checkCalendar } from "./calendar.ts";
-import { publicSource, safeText } from "./research.ts";
+import { publicSource, publicTextIssues, safeText } from "./public.ts";
 
 import {
   ruleContext,
@@ -145,38 +145,15 @@ export function checkGuide(review: Review) {
   }
   for (const id of fixed.keys()) if (!kept.has(id)) issues.push(id + " 保留项遗漏");
   issues.push(...readerIssues(projectGuide(review), brief.limits));
-  issues.push(...checkPublic(review));
-  return [...new Set(issues)];
-}
-
-function checkPublic({ draft, brief, research }: EditorialReview) {
-  const issues: string[] = [];
-  const publicText = JSON.stringify([draft, research.gaps], (key, value) =>
-    key === "quote" ? undefined : value,
-  );
-  if (
-    /已(?:经)?(?:成功)?(?:预[约订]|订票|购票|买票)|confirmed booking|already booked/iu.test(
-      publicText,
-    )
-  ) {
-    issues.push("预约状态只能取自用户已定事项，不可在自由文字中声称已预约");
-  }
-  if (!safeText(publicText) || !brief.fixed.every((f) => safeText(f.name)))
-    issues.push("包含私人信息、链接或嵌入内容，需移除");
-  if (
-    /(?:保证有[票座]|余票充足|确认有[票座]|仍有余票|一定有[票座]|(?:余票|余座)\s*(?:为|有|[:：])?\s*\d+|(?:剩余|仅剩|还剩|尚余|还有|可订|剩下)\s*\d+\s*(?:张|个座|个名额|票|席|座|位)|(?:现有|当前|目前|今天|实时)(?:仍|还)?有?(?:余票|空位|空座|票可买|座位)|(?:已经|现已|目前)?(?:售罄|满座|已售完)|(?:tickets?|seats?) (?:are )?(?:available|left|remaining)|guaranteed seats?|sold out)/i.test(
-      publicText.replace(/(?:不保证有[票座]|若售罄|如售罄|是否售罄|若满座|如满座)/g, ""),
-    )
-  ) {
-    issues.push("不可声称有余票或座位");
-  }
+  if (!brief.fixed.every((f) => safeText(f.name)))
+    issues.push("已定事项含私人信息、链接或嵌入内容，需移除");
   return [...new Set(issues)];
 }
 
 export function checkDocument(review: EditorialReview) {
   const { draft, research, brief } = review;
   if (!("decision" in draft)) return checkGuide({ ...review, draft });
-  const issues = checkPublic(review);
+  const issues = publicTextIssues([draft, research.gaps, brief.fixed.map((f) => f.name)]);
   const sources = new Map(research.pages.map((page) => [page.id, page]));
   const verify = verifier(sources, issues);
   if (

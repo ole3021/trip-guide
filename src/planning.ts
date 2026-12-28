@@ -66,7 +66,7 @@ request 只求取舍用 comparison，只想解决具体疑问用 question，需�
 needs 记录每项重要委托的原话依据、范围、完成条件和改变决定的关键查询。多项体验或预订必须拆开，不能用第一项代替其余。每条标明任务：需要在行程里实际参与的项目 experience；只需判断或比较 answer；必须保留的实际活动 fixed 并给 fixedId；为出行做决定但无需安排为游玩项目的建议 support；时间、体力等硬边界 constraint；纯背景或无须展示的已订信息 background；自理、否定或放弃 excluded。每份答复至少有一项能解释主推荐或判断的委托。背景如影响计算要保留限制，不得要求排入活动或公开。按用户要的交付方式区分 experience 与 support，不看重要性。只选区域、方式或准备策略用 support，同样需要询问关键取舍、调研并给出具体建议。
 choice 只给仍未解决的重要体验方向，写一个问题和 2–4 条有区别的简短选择。已有回答无需重复。全否后需要新方向时给不同的新选项。
 fixed 只留明确要在指南中保留的本人活动。单纯比较、答疑、背景预订与仅供计算的已订事项不得加入。name 抄原话中的确切对象。evidence 逐字截取完整连续原句，包括主体、肯否、日期和入场时间。reserved 仅限正面确认成功且仍有效，核对同句其他对象和后来修订。date 保留明确日期，window 只用于完整入场区间，单一入场时刻填 entryTime。不要补造原话。仅仅询问某项是否可行或不希望另选对象，放在 purpose，抵离限制用 limits，不据此设 fixed。
-要求按天或给定天数要行程用 day。日期已知时 dates 唯一递增，limits 和 fixed 按 date。日期未定时保留 dayCount 天数，dates 留空，limits 和 fixed 用从 1 开始的 day 表示第几天，首日与末日分别保留抵离限制，每天都适用的限制可省略 day。不要编造日期或追问非必要的日期。只要分区用 area，自由清单用 free，即使提及天数也尊重清单要求。后二者 dates 留空，省略 dayCount、day 和 date。limits 保留可用区间、时长 maxMinutes 和步行上限，按区域时用于整条路线。` +
+要求按天或给定天数要行程用 day。日期已知时 dates 唯一递增，limits 和 fixed 按 date。日期未定时保留 dayCount 天数，dates 留空，limits 和 fixed 用从 1 开始的 day 表示第几天，首日与末日分别保留抵离限制，每天都适用的限制可省略 day。用户明确给定第几天入场的时刻或区间按原话保留，不能补出日期或结束时间。不要编造日期或追问非必要的日期。只要分区用 area，自由清单用 free，即使提及天数也尊重清单要求。后二者 dates 留空，省略 dayCount、day 和 date。limits 保留可用区间、时长 maxMinutes 和步行上限，按区域时用于整条路线。` +
     search,
   resultSchema: briefSchema.extend({
     request: z.enum(["guide", "comparison", "question"]),
@@ -120,7 +120,7 @@ ${JSON.stringify(featureLabels)}
 安排：
 - 英文小写短 ID。地点、活动和安排分开。保留合理的用户候选，写清各自得到和放弃的体验。不要把不同体验说成等价。多次出现说明如何只选一次。不同地点才值得另列的玩法不要合并。
 - 每个 fixed.id 绑定一个首选 fixedId，日期和入场约束不变，entryTime 必须准时。活动名含 fixed.name，若指定的是轮换内容，在该日公告的详情和原文中同时保留名称。自由文字不声称已预约。
-- day 按 dates 或 dayCount 每天一组，按顺序列出，标题写主题，天序由系统添加。无日期时逐天核算抵离、步行和时长，写相对顺序，不假设周几、具体日历或当期节目，提醒定日期后再核实。area 按区域，free 也给建议顺序。无日期不填 date、suggested、session、announcement。时间精度遵循原始要求，可在 idea 写相对时间与建议顺序。清单用 unordered=true，省略 suggested。pool 列本组所有安排 ID，每项恰在一组。selected 只列确实可行的默认首选，按推荐顺序，全篇至少一项。仅因必要条件尚待查证而不能推荐的机会仍保留在 pool，填 pending 说清何时成立，不选中或关联。
+- day 按 dates 或 dayCount 每天一组，按顺序列出，标题只写主题，不重复写第几天，天序由系统添加。无日期时逐天核算抵离、步行和时长，写相对顺序，不假设周几、具体日历或当期节目，提醒定日期后再核实。area 按区域，free 也给建议顺序。无日期不填 date、suggested、session、announcement。时间精度遵循原始要求，可在 idea 写相对时间与建议顺序。清单用 unordered=true，省略 suggested。pool 列本组所有安排 ID，每项恰在一组。selected 只列确实可行的默认首选，按推荐顺序，全篇至少一项。仅因必要条件尚待查证而不能推荐的机会仍保留在 pool，填 pending 说清何时成立，不选中或关联。确认条件和已定时刻由系统展示，idea 写具体玩法。
 - durationMinutes 估算停留时间，walkingMinutes 含游玩及转场步行，transferMinutes 为从前一项到此处的转场。已有截止时间要给缓冲和最晚离开建议。尽量顺路，必要折返以 returnReason 说明。建议时段 suggested 覆盖完整场次与所需时长，注意停止入场早于结束。
 - alternatives 只从首选指向同组未选不同活动，备选可共享，pool 只收一次。按实际替换后的整条顺序核对前后转场、时间、步行总量和参与条件。多处替换时估计足够的转场余量。灵活候选省略 suggested。不合适的只留在 pool，不分配触发条件。
 

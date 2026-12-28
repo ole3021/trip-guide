@@ -4,14 +4,16 @@ import { z } from "@intloom/loom-sdk/zod";
 import {
   featureLabels,
   guideSchema,
-  type Feature,
   type Guide,
   type EditorialReview,
   type Review,
 } from "./contract.ts";
+import { choicesFor } from "./guide.ts";
 import { projectGuide } from "./projection.ts";
-import { safeText } from "./research.ts";
+import { safeText } from "./public.ts";
 import { checkDocument } from "./validate.ts";
+
+export { choicesFor };
 
 export const resultSchema = outcomeSchema(
   z.strictObject({
@@ -29,34 +31,6 @@ export function assemble(review: Review, example = false): Guide {
 
 const range = (time: { start: string; end: string }) => time.start + "–" + time.end;
 const kinds = { standing: "常规规则", historical: "历史参考", background: "背景" };
-
-// Both views use the same arrangement IDs. A shared choice stays visible once selected.
-export function choicesFor(
-  guide: Guide,
-  group: Guide["groups"][number],
-  {
-    forId,
-    feature,
-    selected = group.selected,
-  }: {
-    forId?: string;
-    feature?: Feature;
-    selected?: readonly string[];
-  } = {},
-) {
-  if (forId !== undefined && !group.selected.includes(forId)) return [];
-  const ids =
-    forId === undefined
-      ? group.pool
-      : (guide.arrangements.find((a) => a.id === forId)?.alternatives ?? []);
-  return ids
-    .filter((id) => {
-      if (!feature) return true;
-      const item = guide.arrangements.find((a) => a.id === id)!;
-      return guide.activities.find((a) => a.id === item.activityId)!.features.includes(feature);
-    })
-    .map((id) => ({ id, selected: selected.includes(id) }));
-}
 
 export function renderGuide(guide: Guide) {
   const lines = ["# " + guide.title, ""];
@@ -106,6 +80,7 @@ export function renderGuide(guide: Guide) {
       const timing: string[] = [];
       if (a.suggested) timing.push("建议 " + range(a.suggested));
       if (a.session) timing.push("公告场次 " + range(a.session));
+      if (a.entryTime) timing.push("保留入场时刻 " + a.entryTime);
       if (a.fixedWindow) timing.push("保留时段 " + range(a.fixedWindow));
       if (a.booking)
         timing.push(
@@ -138,6 +113,7 @@ export function renderGuide(guide: Guide) {
           "",
         );
       }
+      if (a.pending) lines.push("**确认后再考虑**　" + a.pending, "");
       lines.push(a.idea, "", "**为什么去**　" + info.why, "", "**怎么玩**　" + info.how, "");
       if (a.returnReason) lines.push("- **推荐理由**　" + a.returnReason);
       const transfer = !group.unordered && group.selected.includes(id) && a.transferMinutes;

@@ -1,7 +1,7 @@
 import { z } from "@intloom/loom-sdk/zod";
 import type { Draft, Research } from "./contract.ts";
 import { distance, dropsQualifier, mapPoint, type Point } from "./gazetteer.ts";
-import { publicSource, safeText } from "./research.ts";
+import { publicSource, safeText } from "./public.ts";
 
 function publicName(key: string) {
   return (

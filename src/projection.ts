@@ -28,17 +28,13 @@ export function projectGuide(review: Review, example = false): Omit<Guide, "vers
         return { ...fact, ...(lastAdmission && { lastAdmission }), ...(hours && { hours }) };
       }),
     })),
-    arrangements: draft.arrangements.map(({ fixedId, announcement, pending, ...a }) => {
+    arrangements: draft.arrangements.map(({ fixedId, announcement, ...a }) => {
       const req = brief.fixed.find((item) => item.id === fixedId);
       const party = req?.reserved && bookingParty(req.evidence);
-      const retained =
-        (party ? "预约范围为" + party + "。" : "") +
-        (req?.entryTime ? "保留入场时刻 " + req.entryTime + "。" : "");
       return {
         ...a,
-        ...(retained ? { idea: retained + a.idea } : {}),
+        ...(party ? { idea: "预约范围为" + party + "。" + a.idea } : {}),
         ...(req?.entryTime ? { entryTime: req.entryTime } : {}),
-        ...(pending ? { pending, idea: "确认后再考虑 · " + pending + "　" + a.idea } : {}),
         ...(announcement
           ? {
               announcement: {

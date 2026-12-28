@@ -77,7 +77,8 @@ export function itinerary(
       let area = lastArea;
       let walking = 0;
       let end = from;
-      let began: number | undefined;
+      let active = 0;
+      let latestDeparture = until;
       let previous = false;
       for (const id of group.selected) {
         const original = arrangements.get(id);
@@ -111,15 +112,19 @@ export function itinerary(
         if (start > deadline) errors.push(a.id + " 无法在保留或截止时段内入场");
         if (finish > ceiling) errors.push(a.id + " 超出开放时段或可用时间");
         if (independent) continue;
-        began ??= start - a.transferMinutes;
+        // A flexible first visit can start later. Every deadline bounds departure
+        // by the travel and visit time that must precede it.
+        const latestStart = slot ? start : Math.min(deadline, ceiling - a.durationMinutes);
+        active += a.transferMinutes;
+        latestDeparture = Math.min(latestDeparture, latestStart - active);
+        active += finish - start;
         end = finish;
         walking += a.walkingMinutes;
         previous = true;
       }
-      if (began !== undefined && end - began > maxMinutes)
-        errors.push(group.id + " 含转场的总时长超过可用时间");
+      const duration = Math.max(active, end - latestDeparture);
+      if (duration > maxMinutes) errors.push(group.id + " 含转场的总时长超过可用时间");
       if (walking > maxWalkingMinutes) errors.push(group.id + " 步行负担超限");
-      const duration = began === undefined ? 0 : end - began;
       if (overall && !free) {
         if (elapsed + duration > Math.min(until - from, overall.maxMinutes ?? Infinity))
           errors.push(group.id + " 整段路线与转场超过可用总时长");

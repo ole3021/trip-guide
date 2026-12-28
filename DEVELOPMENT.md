@@ -21,7 +21,7 @@ bun run check
 ./node_modules/.bin/intloom run ./dist --entry sample --work-dir .
 ```
 
-The check runs TypeScript, unit tests, Loom inspection and compilation, a CLI test and the static reader export. It uses temporary Kernel data and a loopback server for scripted model replies. It exercises all three entries, opt-in, topic isolation and per-trip skipping, a restart while awaiting an answer, revised choices, recovery from invalid drafts and refusing to deliver a fabricated booking. It uses no live model or web credentials.
+The check runs TypeScript, unit tests, Loom inspection and compilation, a CLI test and the static reader export. It uses temporary Kernel data and a loopback server for scripted model replies. It exercises all three entries, opt-in, topic isolation and per-trip skipping, a restart while awaiting an answer, revised choices, recovery from invalid drafts and refusing to deliver a fabricated booking. Every guide returned by the CLI is parsed from disk and rendered again. Its version must match the receipt and its Markdown must match the delivered file. The tests use no live model or web credentials.
 
 ## Current intent and optional learning
 
@@ -53,25 +53,36 @@ The intent Agent records whether the user wants a guide, a comparison or an answ
 
 ## Reader handoff
 
-Run `bun run handoff` to write the sample `guide.md`, `guide.json` and JSON Schema `guide.schema.json` into `.local/handoff/`. The public [sample](examples/suzhou.md) is a checked copy of the Markdown. The export validates the reader data against the strict schema in `src/contract.ts`. Types are inferred from the same schema. Import `guideSchema` from `src/contract.ts` and call `guideSchema.safeParse(JSON.parse(content))` on the unedited guide before resolving references. The same check runs before delivery writes either file. The standalone schema calls `src/reader.ts` to check IDs, ownership, sources, time constraints and linked substitutions using the public data alone. The exported JSON Schema describes structure only. Checking original excerpts, traveler commitments and private limits still requires `src/validate.ts` during planning.
+Run `bun run handoff` to produce the [sample](examples/suzhou.md), its `guide.json`, a structural JSON Schema and a browser module in `.local/handoff/`. This also tests the generated module against both the sample and a broken reference. Copy `reader.mjs` into a reader once per format release. Never execute code supplied inside an uploaded guide.
+
+```js
+import { guideSchema, choicesFor } from "./reader.mjs";
+
+const result = guideSchema.safeParse(JSON.parse(content));
+if (!result.success) throw new Error("Invalid travel guide");
+const guide = result.data;
+const firstGroup = choicesFor(guide, guide.groups[0]);
+```
+
+Handle malformed JSON at the file boundary. Validate the original guide before applying reader edits. The same schema runs before delivery writes either file. The browser entry in `src/guide.ts` includes feature labels and uses `src/reader.ts` to check ownership, sources, time constraints and linked substitutions. JSON Schema alone describes only the shape. Checking original excerpts, traveler commitments and private limits still requires `src/validate.ts` during planning.
 
 ## Static guide v3
 
-`src/contract.ts` defines the draft and the public data. `src/projection.ts` selects the shareable fields and `assemble` in `src/deliver.ts` adds the content digest. Version 3 requires a compatible reader and rejects v2 data. Regenerate earlier files from the original material. Prose alone cannot restore missing conditions reliably. `schemaVersion` describes the format. `version` identifies one exact package by a digest over the data before adding that field. A reader should keep edits scoped to that version and leave the original immutable.
+`src/contract.ts` defines the draft and the public data. `src/projection.ts` selects the shareable fields and `assemble` in `src/deliver.ts` adds the content digest. Version 3 requires a compatible reader and rejects v2 data. Regenerate earlier files from the original material. Prose alone cannot restore missing conditions reliably. `schemaVersion` describes the format. `version` identifies one exact package by a digest over the data before adding that field. Use the exported version as an opaque key for edits and keep the original immutable. Re-serializing parsed objects can change key order and the digest. The schema does not authenticate a file.
 
 ### Recommendations and choices
 
-Resolve each group's `pool` and `selected` against arrangement IDs. Each arrangement belongs to exactly one pool. The order in `selected` is always the suggested order. A checklist (`unordered: true`) omits suggested clock times and lets the reader choose any subset. A confirmed booking or published session still carries its own time. A `day` guide uses either strictly increasing group dates or a positive `dayCount` equal to the number of undated groups. Array order defines day 1 through day N. Undated guides omit suggested times, entry times, entry windows, sessions and dated announcements. The `area` and `free` modes omit both dates and day count.
+Resolve each group's `pool` and `selected` against arrangement IDs. Each arrangement belongs to exactly one pool. The order in `selected` is always the suggested order. A checklist (`unordered: true`) omits suggested clock times and lets the reader choose any subset. A confirmed booking or published session still carries its own time. A `day` guide uses either strictly increasing group dates or a positive `dayCount` equal to the number of undated groups. Array order defines day 1 through day N. Undated guides omit suggested times, sessions and dated announcements. A numbered day can retain an entry time or window supplied by the traveler. The `area` and `free` modes omit dates, day count and entry times or windows.
 
 For numbered days the private brief has `dates: []` and `dayCount`. The optional `day` of each limit or fixed item starts at 1. A limit without a day applies separately to each day, intersected with any day-specific limit. For example, a daily walking limit and a late arrival on day 1 both constrain day 1. For ordered area groups an unscoped limit covers the combined route. A free list keeps optional visits independent.
 
 A recommended arrangement may list distinct `alternatives` from the same pool outside `selected`. The same candidate can appear on several lists. Other extras can be available only through the pool. Each activity carries its own `risks` and `check`. An alternative may share a limitation with the original. The reader decides whether to switch or add it.
 
-Keep reader edits separate from the original recommendation. Omission restores the recommendation and an empty array explicitly clears it. When two lists offer the same arrangement, show its current selection state before adding it again. Two visits to the same activity can have different arrangement IDs. Reordering or removing a visit changes neither its times nor any reservation. No route recalculation takes place.
+Keep reader edits separate from the original recommendation. Omission restores the recommendation and an empty array explicitly clears it. When two lists offer the same arrangement, show its current selection state before adding it again. Two visits to the same activity can have different arrangement IDs. Reordering or removing a visit changes neither its times nor any reservation. No route recalculation takes place. When the preceding visit changes, present transfer times and route-dependent advice as assumptions of the original plan. A shared candidate has no unique predecessor.
 
 ### Features and filtering
 
-An activity's `features` holds one to three distinct keys, most relevant first. `featureLabels` in `src/contract.ts` defines the vocabulary and Chinese Markdown labels. Reader translations, icons and colors stay outside the JSON. `choicesFor` in `src/deliver.ts` demonstrates a single filter across both scopes, returning IDs and current selection flags in source order.
+An activity's `features` holds one to three distinct keys, most relevant first. `featureLabels` in `src/contract.ts` defines the vocabulary and Chinese Markdown labels. Reader translations, icons and colors stay outside the JSON. `choicesFor` in `src/guide.ts` demonstrates a single filter across both scopes, returning IDs and current selection flags in source order.
 
 ```ts
 const saturday = guide.groups[1]!;
@@ -141,13 +152,13 @@ The optional `places[].point` holds the matched `landmark`, `precision: "area"`,
 
 Each activity has a stable name, short summary, rationale, instructions and practical notes. Reusable facts cite a source and may specify one regular opening interval in a `standing` fact's `hours`. Activities sharing a place can have different rules. Source excerpts stay local.
 
-Only an arrangement can have a dated `announcement`. Its `first` and `last` are inclusive, with the same date for a single day. The notice carries a source, details such as program and price, and a caveat. Each detail needs its own excerpt from that source. An optional `session` must match a complete time range in the dated excerpt. Local `suggested` times may include early arrival. A `booking` records a user or simulated basis and an optional entry window. A retained entry window without a booking uses `fixedWindow`. A single retained entry uses `arrangements[].entryTime` with or without a booking and excludes both kinds of window. The time remains in `idea`. An activity’s standing `facts[].lastAdmission` is an exclusive arrival cutoff, distinct from closing time. Verified hours and cutoffs extracted from the cited excerpt survive even if omitted by the writer. The excerpt stays private.
+Only an arrangement can have a dated `announcement`. Its `first` and `last` are inclusive, with the same date for a single day. The notice carries a source, details such as program and price, and a caveat. Each detail needs its own excerpt from that source. An optional `session` must match a complete time range in the dated excerpt. Local `suggested` times may include early arrival. A `booking` records a user or simulated basis and an optional entry window. A retained entry window without a booking uses `fixedWindow`. A single retained entry uses `arrangements[].entryTime` with or without a booking and excludes both kinds of window. The reader displays the time separately from `idea`. An activity’s standing `facts[].lastAdmission` is an exclusive arrival cutoff, distinct from closing time. Verified hours and cutoffs extracted from the cited excerpt survive even if omitted by the writer. The excerpt stays private.
 
 ### Validation boundaries
 
-- `src/commitments.ts` compares the selected object, speaker, date, time and reservation status with the surrounding user statement and later corrections. It also checks for omitted explicit commitments. A single entry time is preserved in the arrangement's `idea` without inventing an interval. A named work can match a dated announcement when the claim and supporting excerpt both name it. Keep the reusable title general.
-- `src/schedule.ts` checks entry deadlines separately from closing times. A stated stop time excludes arrivals at or after the cutoff. For ordered groups it simulates the default and each linked substitution against the same neighbors, including transfers, visit duration and total walking. An unordered checklist keeps optional visits independent. No check predicts travel time or validates arbitrary combinations of reader edits.
-- A candidate whose participation depends on an unresolved condition can remain in the pool. Read `arrangements[].pending` for the condition. The same condition appears in `idea`. The candidate cannot be a default or a linked substitute.
+- `src/commitments.ts` compares the selected object, speaker, date, time and reservation status with the surrounding user statement and later corrections. It also checks for omitted explicit commitments. A single entry time stays a single instant. A named work can match a dated announcement when the claim and supporting excerpt both name it. Keep the reusable title general.
+- `src/schedule.ts` checks entry deadlines separately from closing times. A stated stop time excludes arrivals at or after the cutoff. For ordered groups it simulates the default and each linked substitution against the same neighbors, including transfers, visit duration and total walking. Flexible visits may start later to avoid counting idle time before the first fixed stop. Gaps between fixed stops count toward the time limit. An unordered checklist keeps optional visits independent. No check predicts travel time or validates arbitrary combinations of reader edits.
+- A candidate whose participation depends on an unresolved condition can remain in the pool. Read `arrangements[].pending` for the condition. The Markdown places it ahead of the visit description. The candidate cannot be a default or a linked substitute.
 - `src/evidence.ts` checks excerpts, amounts, time ranges and local announcement context. The model supplies text only. The draft parser drops coordinates from model responses. A readable location survives without a map point. These are bounded checks. They cannot establish the meaning of every sentence, infer unstated conditions or guarantee that an extracted commitment is complete.
 
 ### Public research

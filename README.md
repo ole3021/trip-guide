@@ -87,7 +87,7 @@ Open the result in `trip-guide-<run-id>/` under the working directory. If you on
 A full guide contains two files.
 
 - **guide.md** presents the recommendation, alternatives, practical notes and sources.
-- **guide.json** contains the same guide as a versioned static package for a reader or map. It leaves out research excerpts, reservation credentials and alternative full itineraries.
+- **guide.json** contains the same guide as a versioned static package for a reader or map. It leaves out research excerpts, reservation credentials and alternative full itineraries. Use a reader that supports guide format 3. Regenerate earlier guides before importing them into this reader.
 
 Look for short labels such as 看展 (exhibition) or 品茶 (tea) beside each summary. Read the activity on its own for tips on taking part and deciding if it suits you. A visit can include separate times for suggested arrival, an announced performance and a personal booking. Check the dates on a program or ticket notice before relying on it.
 
