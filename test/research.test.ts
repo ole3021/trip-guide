@@ -143,3 +143,16 @@ test("the second pass follows the chosen alternative, keeps source IDs and skips
   assert.equal(deep.pages.length, 3);
   assert.equal(deep.pages[0]?.url, initial.pages[0]?.url);
 });
+
+test("privacy control survives redaction in the same clause", async () => {
+  const request = await readRequest(
+    { prompt: "/private 订单号 SECRET。以后喝茶都喜欢安静。" },
+    {
+      async read() {
+        throw Error("unexpected read");
+      },
+    },
+  );
+  assert.match(request.prompt, /^\/private /);
+  assert.doesNotMatch(request.prompt, /SECRET/);
+});

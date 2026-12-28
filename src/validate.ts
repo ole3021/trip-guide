@@ -7,8 +7,44 @@ const minutes = (s: string) => Number(s.slice(0, 2)) * 60 + Number(s.slice(3));
 type Arrangement = Review["draft"]["arrangements"][number];
 type Window = NonNullable<Arrangement["session"]>;
 
+// Compare translated times without changing the excerpt stored for source verification.
+function clockText(text: string) {
+  return text
+    .replaceAll("：", ":")
+    .replace(/\b(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*(am|pm)\b/gi, (_, hour, minute, period) => {
+      const h = (Number(hour) % 12) + (period.toLowerCase() === "pm" ? 12 : 0);
+      return String(h).padStart(2, "0") + ":" + (minute ?? "00");
+    })
+    .replace(/(?<!\d)(\d):/g, "0$1:");
+}
+
+const months =
+  "January February March April May June July August September October November December".split(
+    " ",
+  );
+
+// Match an English date as a unit. "December" alone cannot support a price of 12.
+function unsupportedNumbers(claim: string, quote: string) {
+  const clock = clockText(quote);
+  const remainder = claim
+    .replace(
+      /(?<!\d)(\d{1,2})月(\d{1,2})(?:日?[-–—至到](\d{1,2}))?日/gu,
+      (date, month, day, end) => {
+        const name = months[Number(month) - 1];
+        if (!name) return date;
+        const days = end ? day + "\\s*[-–—]\\s*" + end : day;
+        return new RegExp("\\b" + days + "\\s+" + name + "\\b", "i").test(quote) ? "" : date;
+      },
+    )
+    .replace(/(?<!\d)\d{1,2}[:：][0-5]\d(?!\d)/gu, (time) =>
+      new RegExp("(?<!\\d)" + clockText(time) + "(?!\\d)").test(clock) ? "" : time,
+    );
+  const evidence = numbers(quote);
+  return numbers(remainder).filter((n) => !evidence.includes(n));
+}
+
 function hasRange(quote: string, window: Window) {
-  const times = quote.replaceAll("：", ":").replace(/(?<!\d)(\d):/g, "0$1:");
+  const times = clockText(quote);
   return new RegExp(`(?<!\\d)${window.start}\\s*(?:[-–—~～到至]|to)\\s*${window.end}(?!\\d)`).test(
     times,
   );
@@ -71,7 +107,9 @@ export function checkCommitments(brief: Brief, statements: string[]) {
         later.some(
           (part) =>
             cancelled.test(part) &&
-            !/不取消|未取消|没取消|别取消|不退票|无需取消/u.test(part) &&
+            !/不(?:会|要|用|想)?取消|未取消|没取消|别取消|不退票|无需取消|如果|假如|万一|怎么取消|能否取消|取消吗|取消怎么办|是否取消|what if|do not cancel/iu.test(
+              part,
+            ) &&
             (part.includes(name) ||
               /全部取消|都取消|全取消|全部退票/u.test(part) ||
               (brief.fixed.length === 1 &&
@@ -156,11 +194,11 @@ export function checkGuide(review: Review) {
     )
       issues.push(id + " 的依据缺失或引文与原文不符");
     if (!claim) return;
-    const evidence = numbers(quote);
-    if (numbers(claim).some((n) => !evidence.includes(n)))
-      issues.push(id + " 声称的数字未见本条引文");
+    const missing = unsupportedNumbers(claim, quote);
+    if (missing.length) issues.push(id + " 声称的数字未见本条引文，请按对应原文修正或删去次要细节");
     for (const title of claim.match(/《[^》]+》/gu) ?? []) {
-      if (!quote.includes(title)) issues.push(id + " 篇目未见本条引文");
+      if (!quote.includes(title))
+        issues.push(id + " 篇目未见本条引文，请保留原文名称或省去未经证实的译名");
     }
   }
   const hours = new Map<string, Window>();

@@ -66,7 +66,8 @@ test("two attributable choices in separate Runs activate a relevant hint and it 
   f.ctx.runId = "second";
   await f.save("苏州找茶馆", "第二种，喜欢看总价");
   assert.deepEqual(await f.show(), [["total", "repeated"]]);
-  const topics = await f.topics("苏州想喝茶坐久一点");
+  assert.deepEqual(await f.topics("苏州想喝茶坐久一点"), []);
+  const topics = await f.topics("苏州想喝茶");
   assert.deepEqual(topics, ["茶座总价 计费规则"]);
   assert.deepEqual(targetQueries(["平江路 茶馆", "苏州园林"], topics), [
     "平江路 茶馆 茶座总价 计费规则",
@@ -117,7 +118,7 @@ test("only explicit choices count, skipped or delegated planning never reads the
   await f.save("我想在茶馆比较总价", "这次不用比价");
   assert.deepEqual(await f.show(), []);
   await f.save("茶馆选哪家", "就第二种，喜欢能坐得久");
-  assert.deepEqual(await f.show(), [["quiet", "once"]]);
+  assert.deepEqual(await f.show(), [["linger", "once"]]);
 });
 
 test("explicit intent persists, temporary exceptions do not erase and durable withdrawals take effect before delivery", async () => {
@@ -157,4 +158,70 @@ test("an unavailable Store leaves planning usable", async () => {
     throw Error("disk unavailable");
   };
   assert.deepEqual(await f.topics("喝茶"), []);
+});
+
+test("the speaker, time scope and object of a choice all matter", async () => {
+  const f = fixture();
+  await manage("enable", f.ctx);
+  const reads = f.reads();
+  for (const input of [
+    "姐姐说以后喝茶优先安静",
+    "替妹妹规划一下杭州喝茶的去处",
+    "我想喝茶，这次别保存偏好。",
+    "给同事做一份慢游安排",
+  ])
+    await f.save(input);
+  assert.equal(f.reads(), reads);
+  for (const input of [
+    "午饭以后喝茶，找个安静的地方",
+    "我喜欢安静的酒店，想喝茶",
+    "想了解茶馆是否可以点曲",
+    "这次想去安静的茶馆",
+    "茶馆比较安静，喝茶也行",
+  ])
+    await f.save(input);
+  assert.deepEqual(await f.show(), []);
+  await f.save("以后喝茶都想选安静的座位。");
+  assert.deepEqual(await f.show(), [["quiet", "explicit"]]);
+  await f.topics("以后喝茶我还是喜欢安静，不用考虑价格");
+  assert.deepEqual(await f.show(), [["quiet", "explicit"]]);
+  assert.deepEqual(await f.topics("苏州想找茶馆"), ["茶座环境 安静座位"]);
+  assert.deepEqual(await f.topics("想找热闹的茶馆"), []);
+});
+
+test("a Run returning from clarification must not overwrite a later choice", async () => {
+  const f = fixture();
+  await manage("enable", f.ctx);
+  const old = { ...f.ctx };
+  f.ctx.runId = "newer";
+  f.ctx.startedAt = "2027-01-02T00:00:00.000Z";
+  await f.save("以后喝茶优先看茶单");
+  const words = ["去喝茶", "以后喝茶优先安静"];
+  const plan = await planPreferences(words, old);
+  assert.deepEqual(plan.topics, []);
+  await learn(words, plan, old);
+  assert.deepEqual(await f.show(), [["menu", "explicit"]]);
+});
+
+test("pace, local food and guided exhibits stay in their own contexts", async () => {
+  const f = fixture();
+  await manage("enable", f.ctx);
+  await f.save("以后我的旅行都喜欢慢节奏。每次看展喜欢导览。每次吃饭喜欢当地小吃。");
+  assert.deepEqual(await f.topics("西安美食"), ["地方菜 当地小吃"]);
+  assert.deepEqual(await f.topics("苏州博物馆"), ["展览讲解 导览方式"]);
+  const pace = await f.topics("周末旅行");
+  assert.deepEqual(pace, ["少排项目 多留空档"]);
+  assert.deepEqual(targetQueries(["苏州周末活动"], pace), ["苏州周末活动"]);
+  assert.deepEqual(await f.topics("这次行程安排紧凑，多去几个地方"), []);
+});
+
+test("an applicable choice informs the writer without adding advice to a public query", async () => {
+  const f = fixture();
+  await manage("enable", f.ctx);
+  await f.save("以后我去茶馆都想先了解茶单，按杯还是按壶点、单价怎么算。");
+  const plan = await planPreferences(["去平江路喝茶"], f.ctx);
+  assert.match(plan.tips.join(" "), /按杯或按壶/);
+  assert.deepEqual(targetQueries(["平江路 茶馆"], plan.topics), ["平江路 茶馆 茶单 份量 单价"]);
+  assert.deepEqual((await planPreferences(["去平江路喝茶，只想安静坐一会"], f.ctx)).tips, []);
+  assert.deepEqual((await planPreferences(["去平江路喝茶", "这次忽略历史"], f.ctx, plan)).tips, []);
 });

@@ -102,7 +102,7 @@ const activity = z.strictObject({
   notes: z.array(note).min(1),
   facts: z.array(proof),
   risks: z.array(text).describe("读者需考虑的限制，简短描述"),
-  check: text.describe("尚未核实的事、何时向谁确认"),
+  check: text.describe("只留影响选择的一项待核条件或到场判断，如座位实际视野。不要例行要求询问工作人员"),
 });
 const arrangement = z.strictObject({
   id,
@@ -155,6 +155,7 @@ export type Review = {
   research: Research;
   draft: Draft;
   words?: string[];
+  notes?: string[];
   topics?: string[];
 };
 

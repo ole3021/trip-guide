@@ -108,7 +108,12 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
   .step("discover", discover)
   .step("propose", propose, {
     input: (research, { steps }) =>
-      JSON.stringify({ brief: steps.scope, research, topics: steps.consider!.topics }),
+      JSON.stringify({
+        brief: steps.scope,
+        research,
+        topics: steps.consider!.topics,
+        tips: steps.consider!.tips,
+      }),
     route: {
       select: (v) => (v.question ? "ask" : "ready"),
       cases: { ask: "decide", ready: "research" },
@@ -167,8 +172,9 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
         brief: steps.revise ?? steps.scope,
         research: steps.research,
         proposal: steps.revise ? undefined : steps.propose,
-        feedback: steps.decide,
+        words: [steps.load!.prompt, steps.clarify ?? "", steps.decide ?? ""],
         topics: (steps.reconsider ?? steps.consider!).topics,
+        tips: (steps.reconsider ?? steps.consider!).tips,
       }),
   })
   .step("review", review, {
@@ -176,6 +182,9 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
       brief: steps.revise ?? steps.scope!,
       research: steps.research!,
       draft,
+      notes: [...steps.load!.notes],
+      words: [steps.load!.prompt, steps.clarify ?? "", steps.decide ?? ""],
+      topics: (steps.reconsider ?? steps.consider!).topics,
     }),
     route: {
       select: (issues) => (issues.length ? "fix" : "ok"),
@@ -188,8 +197,9 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
         brief: steps.revise ?? steps.scope,
         research: steps.research,
         draft: steps.compose,
-        feedback: steps.decide,
+        words: [steps.load!.prompt, steps.clarify ?? "", steps.decide ?? ""],
         topics: (steps.reconsider ?? steps.consider!).topics,
+        tips: (steps.reconsider ?? steps.consider!).tips,
         issues,
       }),
   })
@@ -198,6 +208,7 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
       brief: steps.revise ?? steps.scope!,
       research: steps.research!,
       draft: steps.repair ?? steps.compose!,
+      notes: [...steps.load!.notes],
       words: [steps.load!.prompt, steps.clarify ?? "", steps.decide ?? ""],
       plan: steps.reconsider ?? steps.consider!,
       topics: (steps.reconsider ?? steps.consider!).topics,

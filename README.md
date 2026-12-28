@@ -56,7 +56,7 @@ Use the following prompts with `--entry preferences`. Run `show` to see the avai
 | `disable` | Stop using and learning preferences. Keep the saved choices until cleared. |
 | `clear` | Erase all choices. The switch keeps its current setting. |
 
-The six recognized topics are quiet tea breaks, total tea cost, tea menus, requesting songs in tea houses, performance synopses and photography angles. Recognition uses a limited set of mostly Chinese expressions. Ambiguous replies can be missed or misread. Check `show` after a change. Use `/private` at the start of your prompt for a guaranteed skip, especially for another traveler. The offline example always skips.
+The ten supported topics cover a relaxed pace, local dishes, exhibition guides, performance synopses, photography angles and five tea house decisions (quiet seats, longer stays, total cost, menus and song requests). Recognition uses a limited set of mostly Chinese expressions. Ambiguous replies can be missed or misread. Check `show` after a change. Use `/private` at the start of your prompt for a guaranteed skip, especially for another traveler. The offline example always skips.
 
 The local Loom Store is shared across working directories for the same local build path and data directory. It does not identify individual travelers. It retains choice codes, evidence categories, dates and short markers for duplicate and stale updates. A relevant public topic may reach the configured model and public search provider. Clearing choices affects future Runs. It cannot retract earlier provider requests, delete Run history or alter saved guides. On a shared computer, keep learning off or use separate data directories.
 

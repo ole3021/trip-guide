@@ -14,13 +14,19 @@ export function safeText(value: string) {
 }
 
 export function clean(s: string) {
-  return s
+  const cleaned = s
     .split(/(?<=[，。；,;\n])/u)
     .map((part) =>
-      privateData.test(part) ? "[已隐藏私人信息]" : part.replace(/https?:\/\/\S+/giu, "[链接已隐藏]"),
+      privateData.test(part)
+        ? "[已隐藏私人信息]"
+        : part.replace(/https?:\/\/\S+/giu, "[链接已隐藏]"),
     )
     .join("")
     .trim();
+  // Redacting the first sentence must not remove a per-trip opt-out.
+  return /^\s*\/private\b/iu.test(s) && !/^\/private\b/iu.test(cleaned)
+    ? "/private " + cleaned
+    : cleaned;
 }
 
 export async function readRequest(input: LoomInput, fs: Pick<FileApi, "read">) {

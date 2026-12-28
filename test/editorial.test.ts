@@ -61,3 +61,77 @@ test("a stale booking, a mere wish and a negative excerpt are not current commit
   b.fixed = [{ id: "x", reserved: false, name: "听书", evidence: "想听书" }];
   assert.match(checkCommitments(b, ["想听书"]).join(" "), /必须保留/);
 });
+
+test("a generated plan cannot make an unrequested service relevant", () => {
+  const r = structuredClone(suzhou);
+  r.words = ["在苏州喝茶放松，也想听评弹。"];
+  r.brief.flexible = "询问低消与免费续水。";
+  const a = r.draft.activities.find((item) => item.features.includes("performance"))!;
+  a.notes[0]!.body = "演出前问清能否免费续杯。";
+  assert.match(checkGuide(r).join(" "), /关注续杯/);
+  r.words.push("我想知道中途能否续杯。");
+  assert.deepEqual(checkGuide(r), []);
+  a.notes[0]!.body = "先问还有没有座位，茶水可以免费续杯。";
+  assert.match(checkGuide(r).join(" "), /服务未经证实/);
+  a.notes[0]!.body = "演出前问清能否免费续杯。";
+  r.words.push("不用再提续水。");
+  assert.match(checkGuide(r).join(" "), /关注续杯/);
+  a.notes[0]!.body = "听听不同角色之间的声调变化。";
+  r.draft.preparation[0]!.body = "先问清最低消费。";
+  assert.match(checkGuide(r).join(" "), /低消/);
+});
+
+test("ordering information is useful without a bargain preference", () => {
+  const r = structuredClone(suzhou);
+  const a = r.draft.activities.find((item) => item.id === "break")!;
+  r.words = ["喝茶，想看看按壶还是按杯收费。"];
+  a.how = "看茶单的计价单位，按想喝的量选杯或壶。";
+  assert.deepEqual(checkGuide(r), []);
+  a.check = "先比较哪家最便宜。";
+  assert.match(checkGuide(r).join(" "), /比价/);
+  r.words.push("也想省钱。");
+  assert.deepEqual(checkGuide(r), []);
+});
+
+test("cancellation questions and requests to keep the reservation do not withdraw it", () => {
+  const b = suzhou.brief;
+  const original = b.fixed[0]!.evidence;
+  for (const followup of [
+    "苏博本馆不要取消。",
+    "如果苏博本馆取消怎么办？",
+    "取消别的活动，苏博本馆不取消。",
+  ]) {
+    assert.deepEqual(checkCommitments(b, [original, followup]), []);
+  }
+});
+
+test("the same source can express a time and date in another locale", () => {
+  const r = structuredClone(suzhou);
+  const a = r.draft.activities.find((it) => it.id === "break")!;
+  const quote = "Open daily 10am–7pm Friday until 9pm (Closed 24–26 December and 1 January)";
+  const page = r.research.pages[0]!;
+  page.text += "\n" + quote;
+  const fact = {
+    kind: "standing" as const,
+    sourceId: page.id,
+    quote,
+    claim: "常规10:00–19:00，周五至21:00，12月24日至26日及1月1日休息。",
+  };
+  a.facts.push(fact);
+  assert.deepEqual(checkGuide(r), []);
+  for (const claim of ["营业至22:00", "11月24日至26日休息", "数字12", "12月24日至28日休息"]) {
+    fact.claim = claim;
+    assert.match(checkGuide(r).join(" "), /数字/);
+  }
+});
+
+test("a direct correction overrides an earlier note without becoming a saved preference", () => {
+  const r = structuredClone(suzhou);
+  r.notes = ["关注茶馆能否免费续水。希望拍照。"];
+  r.draft.activities.find((a) => a.id === "break")!.check = "点单前确认能否免费续水。";
+  assert.deepEqual(checkGuide(r), []);
+  r.words = ["后来想想，不用再提续水，也不想拍照。"];
+  const issues = checkGuide(r).join(" ");
+  assert.match(issues, /关注续杯/);
+  assert.match(issues, /摄影建议/);
+});

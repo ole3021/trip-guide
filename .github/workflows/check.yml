@@ -35,7 +35,7 @@ jobs:
         run: |
           bun install --frozen-lockfile
           INTLOOM_ARCHIVES_DIR="$RUNNER_TEMP/archives" bun run release:prepare --allow-pending --pack-only
-      - name: Verify the package and run both entries
+      - name: Verify the package and run all three entries
         working-directory: guide
         run: |
           npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP"/archives/intloom-{cli,compiler,kernel,loom-sdk}-0.9.0.tgz
