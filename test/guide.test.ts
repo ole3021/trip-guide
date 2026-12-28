@@ -30,6 +30,9 @@ test("historical guide separates sessions, suggestions, reservations and repeat 
     guide.sources.every((s) => s.retrievedAt.endsWith("Z") && s.url.startsWith("https://")),
   );
   assert.notEqual(assemble(suzhou).version, guide.version);
+  const copy = structuredClone(guide);
+  copy.activities[0]!.risks = ["雨后路滑。", "人多时难以停留。"];
+  assert.match(renderGuide(copy), /雨后路滑。人多时难以停留。/);
 });
 
 test("8,150 possible ordered subsets include explicit empty choices without changing the original", () => {

@@ -33,7 +33,7 @@ export function reviewAdvice({ brief, draft, topics = [], notes = [], words = []
   const refillRequest = clauses.find((s) => refill.test(s));
   const wantsRefill =
     refillRequest &&
-    !/不用|无需|不必|别|省略|不关心|不在意|不要|忽略|例如|比如|举例|skip|ignore|don't care/iu.test(
+    !/不用|无需|不必|别|省略|不太?(?:关心|在意|重要)|无所谓|不要|忽略|例如|比如|举例|skip|ignore|don't care/iu.test(
       refillRequest,
     );
   const feeRequest = clauses.find((s) => feeGoal.test(s) || declinedFee.test(s));

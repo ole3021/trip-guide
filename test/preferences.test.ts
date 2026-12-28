@@ -178,6 +178,7 @@ test("the speaker, time scope and object of a choice all matter", async () => {
     "想了解茶馆是否可以点曲",
     "这次想去安静的茶馆",
     "茶馆比较安静，喝茶也行",
+    "我想在茶馆总共坐一小时。",
   ])
     await f.save(input);
   assert.deepEqual(await f.show(), []);
@@ -221,6 +222,7 @@ test("an applicable choice informs the writer without adding advice to a public 
   await f.save("以后我去茶馆都想先了解茶单，按杯还是按壶点、单价怎么算。");
   const plan = await planPreferences(["去平江路喝茶"], f.ctx);
   assert.match(plan.tips.join(" "), /按杯或按壶/);
+  assert.deepEqual(await f.topics("去平江路喝茶，不用追问。"), plan.topics);
   assert.deepEqual(targetQueries(["平江路 茶馆"], plan.topics), ["平江路 茶馆 茶单 份量 单价"]);
   assert.deepEqual((await planPreferences(["去平江路喝茶，只想安静坐一会"], f.ctx)).tips, []);
   assert.deepEqual((await planPreferences(["去平江路喝茶", "这次忽略历史"], f.ctx, plan)).tips, []);

@@ -20,7 +20,7 @@ const rules = {
   total: {
     context: tea,
     intent:
-      /总价|总费用|总花费|一共多少钱|合计|便宜|省钱|比价|总共|控制预算|比较价格|性价比|total cost/iu,
+      /总价|总费用|总花费|(?:一共|总共|合计).{0,3}多少钱|便宜|省钱|比价|控制预算|比较价格|性价比|total cost/iu,
     topic: "茶座总价 计费规则",
     tip: "说清应看哪些计价单位和必付项目，如何估算合计，不推断想省钱。",
   },
@@ -240,11 +240,12 @@ export async function planPreferences(
       data.records = data.records.filter(({ key }) => changes.get(key) !== "forget");
       await write(ctx, data);
     }
+    const request = direct.replace(/听不懂|不懂方言|不熟悉|(?:不用|不要|无需|不必|别)再?追问/gu, "");
     const applicable = data.records
       .filter(({ key, basis }) => {
         const rule = rules[key];
         if (basis === "once" || blocked.has(key) || !rule.context.test(direct)) return false;
-        if (negative.test(direct.replace(/听不懂|不懂方言|不熟悉/gu, ""))) return false;
+        if (negative.test(request)) return false;
         if (key === "pace" && /打卡|紧凑|排满|多去|多逛|多安排|特种兵|fast pace/iu.test(direct))
           return false;
         if (rule.context !== tea) return true;

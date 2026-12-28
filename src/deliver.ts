@@ -201,7 +201,10 @@ export function renderGuide(guide: Guide) {
         }
         lines.push("- **" + kinds[kind] + "**　" + claims.join(" ") + " [^" + sourceId + "]");
       }
-      if (info.risks.length) lines.push("- **限制**　" + info.risks.join("；"));
+      if (info.risks.length) {
+        const risks = info.risks.join("；").replace(/([。！？])；/gu, "$1");
+        lines.push("- **限制**　" + risks);
+      }
       lines.push("- **再确认**　" + info.check, "");
     }
   }

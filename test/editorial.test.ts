@@ -76,6 +76,10 @@ test("a generated plan cannot make an unrequested service relevant", () => {
   a.notes[0]!.body = "演出前问清能否免费续杯。";
   r.words.push("不用再提续水。");
   assert.match(checkGuide(r).join(" "), /关注续杯/);
+  for (const reply of ["我不太在意能否免费续杯。", "能不能续杯无所谓。"]) {
+    r.words.push(reply);
+    assert.match(checkGuide(r).join(" "), /关注续杯/);
+  }
   a.notes[0]!.body = "听听不同角色之间的声调变化。";
   r.draft.preparation[0]!.body = "先问清最低消费。";
   assert.match(checkGuide(r).join(" "), /低消/);
