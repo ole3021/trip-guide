@@ -30,6 +30,59 @@ test("a reader accepts the exported contract, not unpublished evidence or incide
   );
 });
 
+test("the Suzhou cards and explanatory questions come straight from the delivered guide", () => {
+  const guide = guideSchema.parse(assemble(suzhou, true));
+  assert.equal(guide.title, "苏州三日");
+  assert.deepEqual(
+    guide.groups.map((g) => g.title),
+    ["七里山塘", "东北街与平江路", "古城清晨"],
+  );
+  assert.equal(new Set(guide.activities.map((a) => a.name)).size, 9);
+  for (const item of guide.activities) {
+    assert.match(item.name, /^.+ · .+$/u);
+    assert.ok(item.summary.length <= 32 && item.check.length <= 32);
+    assert.ok(item.notes.length >= 2);
+    assert.notEqual(item.notes[0]!.label, item.notes[1]!.label);
+    assert.doesNotMatch(JSON.stringify(item.notes), /\d{2}:\d{2}|黄金印|购票方式|刚才|上一站/);
+  }
+  const story = guide.activities.find((a) => a.id === "story")!;
+  assert.match(story.notes[0]!.label, /听不懂苏州话/);
+  assert.match(story.notes[1]!.body, /认准一个角色/);
+  assert.doesNotMatch(JSON.stringify(guide.preparation), /书场|展厅|游船|入场/);
+});
+
+test("the unverified boat stays in the pool while the exhibition has its own entry rule", () => {
+  const guide = guideSchema.parse(assemble(suzhou, true));
+  const boat = guide.arrangements.find((a) => a.id === "night")!;
+  assert.match(boat.pending!, /当晚是否开航/);
+  assert.ok(!boat.suggested && !boat.session && !boat.announcement);
+  const friday = guide.groups[0]!;
+  assert.ok(friday.pool.includes(boat.id) && !friday.selected.includes(boat.id));
+  assert.ok(!guide.arrangements.some((a) => a.alternatives?.includes(boat.id)));
+  assert.match(renderGuide(guide), /### 待核实 · 山塘河 · 乘船看夜景/);
+  const exhibit = guide.arrangements.find((a) => a.id === "exhibit")!;
+  const activity = guide.activities.find((a) => a.id === exhibit.activityId)!;
+  assert.equal(exhibit.pending, undefined);
+  assert.ok(guide.arrangements.find((a) => a.id === "listen")!.alternatives?.includes(exhibit.id));
+  assert.equal(activity.facts.find((f) => f.kind === "standing")!.lastAdmission, "16:30");
+  assert.match(activity.check, /单独确认展厅当天/);
+});
+
+test("a retained activity without an entry time is visible without implying a reservation", () => {
+  const copy = structuredClone(suzhou);
+  const fixed = copy.brief.fixed[0]!;
+  delete fixed.window;
+  fixed.reserved = false;
+  fixed.evidence = "周六务必保留苏博本馆";
+  assert.deepEqual(checkGuide(copy), []);
+  const guide = guideSchema.parse(assemble(copy));
+  const visit = guide.arrangements.find((a) => a.id === "visit")!;
+  assert.equal(visit.retained, true);
+  assert.equal(visit.booking, undefined);
+  assert.match(renderGuide(guide), /建议 09:15–11:15.*原定保留/);
+  assert.doesNotMatch(renderGuide(guide), /模拟预约|自行确认的预约/);
+});
+
 test("an unordered day can keep a booking without inventing a schedule", () => {
   const copy = structuredClone(suzhou);
   const sat = copy.draft.groups[1]!;

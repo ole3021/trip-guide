@@ -35,7 +35,7 @@ const kinds = { standing: "常规规则", historical: "历史参考", background
 export function renderGuide(guide: Guide) {
   const lines = ["# " + guide.title, ""];
   if (guide.example)
-    lines.push("> 历史模拟 · 2026 年 6 月 5–7 日。没有实际预订，勿据此判断现在的开放和场次。", "");
+    lines.push("> 历史模拟。没有实际预订，勿据此判断现在的开放和场次。", "");
   lines.push(
     guide.intro,
     "",
@@ -69,10 +69,9 @@ export function renderGuide(guide: Guide) {
       const a = arr.get(id)!;
       const info = act.get(a.activityId)!;
       const place = guide.places.find((p) => p.id === info.placeId);
+      const role = a.pending ? "待核实" : linked.has(id) ? "备选" : "还可以去";
       lines.push(
-        "### " +
-          (choices.includes(id) ? (linked.has(id) ? "备选 · " : "还可以去 · ") : "") +
-          info.name,
+        "### " + (choices.includes(id) ? role + " · " : "") + info.name,
         "",
         info.features.map((f) => featureLabels[f]).join(" · ") + "　｜　" + info.summary,
         "",
@@ -82,6 +81,7 @@ export function renderGuide(guide: Guide) {
       if (a.session) timing.push("公告场次 " + range(a.session));
       if (a.entryTime) timing.push("保留入场时刻 " + a.entryTime);
       if (a.fixedWindow) timing.push("保留时段 " + range(a.fixedWindow));
+      if (a.retained && !a.booking && !a.entryTime && !a.fixedWindow) timing.push("原定保留");
       if (a.booking)
         timing.push(
           (a.booking.basis === "user" ? "自行确认的预约" : "模拟预约") +
@@ -98,6 +98,8 @@ export function renderGuide(guide: Guide) {
         );
       }
       if (timing.length) lines.push(timing.join("　｜　"), "");
+      if (a.pending) lines.push("**确认后再考虑**　" + a.pending, "");
+      lines.push("**到访提示**　" + info.check, "");
       if (a.announcement) {
         const { first, last, details, sourceId, caveat } = a.announcement;
         lines.push(
@@ -113,7 +115,6 @@ export function renderGuide(guide: Guide) {
           "",
         );
       }
-      if (a.pending) lines.push("**确认后再考虑**　" + a.pending, "");
       lines.push(a.idea, "", "**为什么去**　" + info.why, "", "**怎么玩**　" + info.how, "");
       if (a.returnReason) lines.push("- **推荐理由**　" + a.returnReason);
       const transfer = !group.unordered && group.selected.includes(id) && a.transferMinutes;
@@ -141,7 +142,7 @@ export function renderGuide(guide: Guide) {
         const risks = info.risks.join("；").replace(/([。！？])；/gu, "$1");
         lines.push("- **限制**　" + risks);
       }
-      lines.push("- **再确认**　" + info.check, "");
+      lines.push("");
     }
   }
   if (guide.sources.length) lines.push("## 查证入口", "");

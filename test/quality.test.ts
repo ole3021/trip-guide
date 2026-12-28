@@ -133,6 +133,7 @@ test("a conditional option stays discoverable without being a direct substitute"
   assert.ok(guide.groups[1]!.pool.includes("exhibit"));
   const option = guide.arrangements.find((a) => a.id === "exhibit")!;
   assert.doesNotMatch(option.idea, /核实入场资格/);
+  assert.match(renderGuide(guide), /### 待核实 · 苏州评弹博物馆 · 看展/);
   assert.equal(renderGuide(guide).match(/核实入场资格/g)?.length, 1);
   assert.equal(option.pending, a("exhibit").pending);
 });

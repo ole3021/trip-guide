@@ -123,7 +123,7 @@ test("a dated program never leaks to the same activity on another date or the sh
   assert.ok(guide.sources.some((s) => s.id === show.announcement!.sourceId));
   const prose = renderGuide(guide);
   assert.match(prose, /2026-06-01 至 2026-06-15.*黄金印.*\[\^show\].*水牌/);
-  assert.match(prose, /听不懂苏州话怎么办/);
+  assert.match(prose, /听不懂苏州话，也值得去吗？.*文字梗概/);
   assert.match(prose, /明末清初.*方言.*评话.*弹词/s);
   // Both visits explain the art form. The dated program appears only once.
   assert.equal(prose.match(/\[\^heritage\](?!:)/g)?.length, 2);
@@ -141,6 +141,36 @@ test("a dated program never leaks to the same activity on another date or the sh
     false,
   );
   copy.draft.activities[4]!.name = "看《书场旧影》主题展";
+  assert.deepEqual(checkGuide(copy), []);
+});
+
+test("a dated program cannot supply another activity's question without independent evidence", () => {
+  const copy = structuredClone(suzhou);
+  const exhibition = copy.draft.activities.find((a) => a.id === "display")!;
+  const program = copy.draft.arrangements.find((a) => a.id === "listen")!.announcement!;
+  program.details[0]!.claim = program.details[0]!.quote = "长篇弹词《新编选段》";
+  const source = copy.research.pages.find((page) => page.id === program.sourceId)!;
+  source.text = source.text.replace("《黄金印》", "《新编选段》");
+  const label = exhibition.notes[0]!.label;
+  exhibition.notes[0]!.label = "《新编选段》的插图里有什么？";
+  assert.match(checkGuide(copy).join(" "), /display 当期篇目/);
+  const reused = {
+    kind: "standing" as const,
+    sourceId: program.sourceId,
+    quote: program.details[0]!.quote,
+    claim: "展厅能看到《新编选段》插图。",
+  };
+  exhibition.facts.push(reused);
+  assert.match(checkGuide(copy).join(" "), /display 当期篇目/);
+  exhibition.notes[0]!.label = label;
+  assert.match(checkGuide(copy).join(" "), /display 当期篇目/);
+  reused.quote = "弹词 《新编选段》";
+  assert.match(checkGuide(copy).join(" "), /display 当期篇目/);
+  exhibition.facts.pop();
+  exhibition.notes[0]!.label = "《新编选段》的插图里有什么？";
+  const quote = "常设展厅展出《新编选段》插图";
+  copy.research.pages.find((page) => page.id === "venue")!.text += "\n" + quote;
+  exhibition.facts.push({ kind: "standing", sourceId: "venue", claim: quote, quote });
   assert.deepEqual(checkGuide(copy), []);
 });
 

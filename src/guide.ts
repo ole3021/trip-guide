@@ -2,7 +2,7 @@ import type { Feature, Guide } from "./contract.ts";
 
 export { featureLabels, guideSchema, type Feature, type Guide } from "./contract.ts";
 
-// Both views use the same arrangement IDs. A shared choice stays visible once selected.
+// forId queries the original links even after a removal. Only the flags follow reader edits.
 export function choicesFor(
   guide: Guide,
   group: Guide["groups"][number],
