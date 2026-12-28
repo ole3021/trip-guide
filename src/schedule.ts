@@ -53,6 +53,8 @@ export function itinerary(
       const end = slot ? minutes(slot.end) : start + a.durationMinutes;
       if (start < earliest || start > deadline)
         issues.push(id + " 入场时间不符合预约、开放或停止入场限制");
+      if (limits?.maxMinutes !== undefined && a.durationMinutes > limits.maxMinutes)
+        issues.push(id + " 单项超过可用总时长");
       if (start < earliest || end > close || end - start < a.durationMinutes)
         issues.push(id + " 与开放时段或可用时间不符");
       if (limits?.maxWalkingMinutes !== undefined && a.walkingMinutes > limits.maxWalkingMinutes)
@@ -67,6 +69,7 @@ export function itinerary(
       let area = lastArea;
       let walking = 0;
       let end = from;
+      let began: number | undefined;
       let previous = false;
       for (const id of group.selected) {
         const original = arrangements.get(id);
@@ -100,10 +103,17 @@ export function itinerary(
         if (start > deadline) errors.push(a.id + " 无法在保留或截止时段内入场");
         if (finish > ceiling) errors.push(a.id + " 超出开放时段或可用时间");
         if (independent) continue;
+        began ??= start - a.transferMinutes;
         end = finish;
         walking += a.walkingMinutes;
         previous = true;
       }
+      if (
+        began !== undefined &&
+        limits?.maxMinutes !== undefined &&
+        end - began > limits.maxMinutes
+      )
+        errors.push(group.id + " 含转场的总时长超过可用时间");
       if (limits?.maxWalkingMinutes !== undefined && walking > limits.maxWalkingMinutes)
         errors.push(group.id + " 步行负担超限");
       if (!candidate && !free) {

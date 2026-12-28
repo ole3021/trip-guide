@@ -28,8 +28,12 @@ export const briefSchema = z.strictObject({
   ),
   limits: z.array(
     z.strictObject({
-      date,
+      date: date.optional().describe("有日历时按日期，无日期时省略并应用于每一组"),
       available: window.optional(),
+      maxMinutes: minutes
+        .min(1)
+        .optional()
+        .describe("用户明确的整段可用分钟，含移动时间，无须虚构起止时刻"),
       maxWalkingMinutes: minutes.optional(),
     }),
   ),
@@ -157,6 +161,12 @@ export type Research = {
   pages: Page[];
   gaps: string[];
   diagnostics?: string[];
+  sourceCount?: number;
+  checks?: {
+    query: string;
+    status: "deferred" | "unavailable" | "failed" | "no_page" | "read";
+    sourceIds: string[];
+  }[];
   requests?: number;
   unavailable?: boolean;
 };

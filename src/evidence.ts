@@ -128,6 +128,17 @@ export function verifier(sources: Map<string, Page>, issues: string[]) {
         id + " 的依据缺失或引文与原文不符，请复核 " + sourceId + " 的引用，无法支持就删去相关细节",
       );
     if (!claim) return;
+    const optional = /无需预约|免预约|不用预约|不需要预约|no reservation (?:required|needed)/iu;
+    const mandatory =
+      /(?:必须|须|需|实行|仅限|只接受)(?:提前|实名制?|分时段|网上|线上|预约制){0,3}预约|reservations? (?:are )?required/iu;
+    if (
+      (optional.test(claim) && mandatory.test(quote) && !optional.test(quote)) ||
+      (mandatory.test(claim) &&
+        !optional.test(claim) &&
+        optional.test(quote) &&
+        !mandatory.test(quote.replace(optional, "")))
+    )
+      issues.push(id + " 预约要求与引文含义相反");
     const cutoff = closingEntry(claim);
     if (cutoff && closingEntry(quote) !== cutoff) issues.push(id + " 停止入场时刻与引文不符");
     if (/免费|免票|free admission/iu.test(claim) && !/免费|免票|free admission/iu.test(quote))
@@ -197,6 +208,16 @@ export function applies(quote: string, date?: string) {
       quote,
     );
   if (date) {
+    for (const match of quote.matchAll(dayPattern)) {
+      const iso = [match[1], match[2]!.padStart(2, "0"), match[3]!.padStart(2, "0")].join("-");
+      if (
+        date === iso &&
+        /^\s*(?:当日|全天|临时|暂停|将|起|[，,：: ])*(?:停演|闭馆|闭园|不开放|停业|停航|取消当日|暂停开放)/u.test(
+          quote.slice(match.index + match[0].length),
+        )
+      )
+        return false;
+    }
     const closed =
       /(?:每?周|星期)([日天一二三四五六])(?:全天)?(?:闭馆|闭园|休息|不开放|停业)/u.exec(quote);
     if (closed && "日一二三四五六"[new Date(date).getUTCDay()] === closed[1]?.replace("天", "日"))

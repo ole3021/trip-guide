@@ -101,7 +101,10 @@ export async function researchTrip(
   const limit = 20 - reserve;
   let requests = previous?.requests ?? 0;
   const pages = restart ? [] : [...(previous?.pages ?? [])];
-  let sequence = previous?.pages.length ?? 0;
+  // Retiring a route must not free its source IDs for reuse on a later lookup.
+  let sequence = previous?.sourceCount ?? previous?.pages.length ?? 0;
+  type Check = NonNullable<Research["checks"]>[number];
+  const checks: Check[] = restart ? [] : [...(previous?.checks ?? [])];
   const diagnostics = new Set<string>(previous?.diagnostics);
   const gaps = new Set<string>(restart ? [] : previous?.gaps);
   const exploring = !previous && brief.focus.length === 0;
@@ -111,17 +114,17 @@ export async function researchTrip(
       : previous;
   let unavailable = false;
   type Lookup = NonNullable<Research["pages"][number]["lookup"]>;
-  const topics: { lookup: Lookup; urls: string[] }[] = [];
+  const topics: { lookup: Lookup; urls: string[]; check: Check }[] = [];
   const queries = new Map<string, Lookup>();
   if (!previous || restart) queries.set(brief.overview, "overview");
   const experience = new Set(brief.experience);
-  const room = Math.floor((limit - requests) / 2) - queries.size;
   const references = [...new Set(brief.focus)].filter((q) => !experience.has(q));
-  for (const q of references.slice(0, Math.max(0, room - experience.size)))
-    queries.set(q, "reference");
-  for (const q of experience)
-    if (!queries.has(q) && queries.size < Math.floor((limit - requests) / 2))
-      queries.set(q, "experience");
+  const capacity = Math.floor((limit - requests) / 2);
+  const slots = Math.max(0, capacity - queries.size - experience.size);
+  for (const q of references.slice(0, slots)) queries.set(q, "reference");
+  for (const q of experience) if (!queries.has(q)) queries.set(q, "experience");
+  for (const q of references.slice(slots)) queries.set(q, "reference");
+  let scheduled = 0;
   for (const [query, lookup] of queries) {
     context.signal.throwIfAborted();
     if (
@@ -133,9 +136,18 @@ export async function researchTrip(
       diagnostics.add("检索词含链接或疑似个人资料，已跳过");
       continue;
     }
+    const check: Check = { query, status: "deferred", sourceIds: [] };
+    checks.push(check);
+    if (unavailable) {
+      check.status = "unavailable";
+      continue;
+    }
+    if (scheduled >= capacity) continue;
+    scheduled++;
     requests++;
     const hits = await context.web.search({ query, limit: 5 });
     if (hits.status !== "ok") {
+      check.status = "failed";
       if (hits.status === "not_configured") gaps.add("未配置网页检索，仅提供游玩建议。");
       else diagnostics.add("检索未完成 · " + hits.status);
       if (
@@ -144,7 +156,7 @@ export async function researchTrip(
         )
       ) {
         unavailable = true;
-        break;
+        check.status = "unavailable";
       }
       continue;
     }
@@ -171,14 +183,15 @@ export async function researchTrip(
       .sort((a, b) => priority(b) - priority(a))
       .map((hit) => hit.url);
     if (!urls.length) diagnostics.add("部分主题没有可公开引用的页面");
-    topics.push({ lookup, urls });
+    check.status = "no_page";
+    topics.push({ lookup, urls, check });
   }
   const seen = new Set(pages.map((page) => page.url));
   const maxPages = exploring ? 2 : 12;
   const hosts = new Set(pages.map((page) => new URL(page.url).hostname));
   // One page per topic before spending the remaining requests on additional sources.
   for (let pass = 0; pass < 2; pass++) {
-    for (const { lookup, urls } of topics) {
+    for (const { lookup, urls, check } of topics) {
       context.signal.throwIfAborted();
       const choices = urls.filter((candidate) => !seen.has(candidate));
       const distinct = choices.find((candidate) => !hosts.has(new URL(candidate).hostname));
@@ -188,6 +201,7 @@ export async function researchTrip(
       seen.add(url);
       const page = await context.web.read({ url, maxChars: 5500 });
       if (page.status !== "ok") {
+        check.status = "failed";
         diagnostics.add("页面未能读取 · " + page.status);
         continue;
       }
@@ -199,6 +213,7 @@ export async function researchTrip(
       hosts.add(new URL(page.url).hostname);
       const id = "s" + ++sequence;
       await context.storage.set("source-" + id, page);
+      check.sourceIds.push(id);
       pages.push({
         id,
         lookup,
@@ -210,10 +225,18 @@ export async function researchTrip(
       });
     }
   }
+  for (const { urls, check } of topics) {
+    for (const p of pages) {
+      if (urls.includes(p.url) && !check.sourceIds.includes(p.id)) check.sourceIds.push(p.id);
+    }
+    if (check.sourceIds.length) check.status = "read";
+  }
   if (!pages.length && (!exploring || unavailable))
     gaps.add("没有可核对的原文，开放、费用、场次和预约规则均待确认");
   return {
     pages,
+    sourceCount: sequence,
+    checks,
     gaps: [...gaps],
     ...(diagnostics.size ? { diagnostics: [...diagnostics] } : {}),
     requests,

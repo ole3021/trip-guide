@@ -227,3 +227,20 @@ test("an applicable choice informs the writer without adding advice to a public 
   assert.deepEqual((await planPreferences(["去平江路喝茶，只想安静坐一会"], f.ctx)).tips, []);
   assert.deepEqual((await planPreferences(["去平江路喝茶", "这次忽略历史"], f.ctx, plan)).tips, []);
 });
+
+test("a negative about an unrelated choice leaves applicable preferences intact", async () => {
+  const f = fixture();
+  await manage("enable", f.ctx);
+  await f.save("以后我的旅行都喜欢慢节奏。每次看展喜欢导览。每次吃饭喜欢当地小吃。");
+  const plan = "周末去美术馆，再去吃饭。";
+  const topics = await f.topics(plan);
+  assert.equal(topics.length, 3);
+  for (const text of ["不要安排住宿", "不想坐地铁", "交通自行解决"]) {
+    assert.deepEqual(await f.topics(plan + text), topics);
+  }
+  assert.deepEqual(
+    await f.topics(plan + "不要导览"),
+    topics.filter((topic) => !topic.includes("导览")),
+  );
+  assert.deepEqual(await f.topics("/private " + plan), []);
+});

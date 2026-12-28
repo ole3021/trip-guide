@@ -244,11 +244,18 @@ export async function planPreferences(
       /听不懂|不懂方言|不熟悉|(?:不用|不要|无需|不必|别)再?追问/gu,
       "",
     );
+    const clauses = request.split(/[，。,;；！!\n]/u);
     const applicable = data.records
       .filter(({ key, basis }) => {
         const rule = rules[key];
         if (basis === "once" || blocked.has(key) || !rule.context.test(direct)) return false;
-        if (negative.test(request)) return false;
+        if (
+          clauses.some(
+            (clause) =>
+              negative.test(clause) && (rule.context.test(clause) || rule.intent.test(clause)),
+          )
+        )
+          return false;
         if (key === "pace" && /打卡|紧凑|排满|多去|多逛|多安排|特种兵|fast pace/iu.test(direct))
           return false;
         if (rule.context !== tea) return true;

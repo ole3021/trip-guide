@@ -133,7 +133,13 @@ test("the second pass follows the chosen alternative, keeps source IDs and skips
       },
       async read({ url }: { url: string }) {
         calls.push(url.split("/").pop()!);
-        return { status: "ok" as const, url, retrievedAt, text: "仅以场馆公告为准", truncated: false };
+        return {
+          status: "ok" as const,
+          url,
+          retrievedAt,
+          text: "仅以场馆公告为准",
+          truncated: false,
+        };
       },
     },
   };
@@ -157,4 +163,56 @@ test("privacy control survives redaction in the same clause", async () => {
   );
   assert.match(request.prompt, /^\/private /);
   assert.doesNotMatch(request.prompt, /SECRET/);
+});
+
+test("changing destination and following up keeps retired source IDs reserved", async () => {
+  const keys = new Set<string>();
+  const ctx = {
+    signal: new AbortController().signal,
+    storage: {
+      async set(key: string) {
+        assert.ok(!keys.has(key), key);
+        keys.add(key);
+      },
+    },
+    web: {
+      async search({ query }: { query: string }) {
+        return {
+          status: "ok" as const,
+          retrievedAt: "2027-01-01T00:00:00Z",
+          results: [1, 2].map((n) => ({
+            title: query,
+            url: "https://example.org/" + query + n,
+            snippet: "",
+          })),
+        };
+      },
+      async read({ url }: { url: string }) {
+        return {
+          url,
+          status: "ok" as const,
+          retrievedAt: "2027-01-01T00:00:00Z",
+          truncated: false,
+          text: "公开资料",
+        };
+      },
+    },
+  };
+  const initial = await researchTrip({ overview: "one", focus: [], experience: ["old"] }, ctx);
+  const changed = await researchTrip(
+    { overview: "two", focus: ["a", "b", "c", "d", "e", "f"], experience: ["field", "local"] },
+    ctx,
+    initial,
+    true,
+    3,
+  );
+  const result = await researchTrip({ overview: "", focus: ["more"] }, ctx, changed);
+  assert.equal(result.requests, 20);
+  assert.deepEqual(
+    result.pages.map((p) => p.id),
+    Array.from({ length: 9 }, (_, i) => "s" + (i + 3)),
+  );
+  assert.ok(result.checks?.some((c) => c.status === "deferred"));
+  assert.ok(result.checks?.every((c) => !["one", "old"].includes(c.query)));
+  assert.ok(result.checks?.filter((c) => c.status === "read").every((c) => c.sourceIds.length > 0));
 });

@@ -1,3 +1,4 @@
+import { closingEntry, pricesMatch } from "./evidence.ts";
 import type { Feature, Review } from "./contract.ts";
 
 const visible: Partial<Record<Feature, RegExp>> = {
@@ -13,7 +14,8 @@ const visible: Partial<Record<Feature, RegExp>> = {
 // Concrete unsupported claims are different from questions to put to a venue.
 const services =
   /免费(?:续水|续杯|加水)|(?:续水|续杯|加水)(?:免费|不收费)|不限时|免费点曲|(?:可(?:以)?|能|支持|允许|提供|随时能)(?:直接|免费|自行|付费|现场)?(?:点曲|点唱|选曲|续水|包场|自带茶叶|字幕|普通话导赏)|(?:提供|配有|设有)(?:电梯|无障碍通道|普通话字幕)|free refills?|song requests? (?:allowed|available)/giu;
-const prices = /(?:[¥￥$]\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?\s*(?:元|块钱|人民币|rmb|cny))/iu;
+const prices =
+  /(?:[¥￥$€£]\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?\s*(?:元|美元|欧元|英镑|块钱|人民币|rmb|cny|usd|eur))/iu;
 const tentative =
   /是否|能否|有无|可否|能不能|可不可以|待核|未核实|还需确认|先问|问问|不保证|[？?]|whether|ask if/iu;
 const refill = /续水|续杯|续茶|免费加水|refills?/iu;
@@ -69,7 +71,17 @@ export function reviewAdvice({ brief, draft, topics = [], notes = [], words = []
         ((savings.test(sentence) && !wantsSavings) || (sharedBill.test(sentence) && !wantsCost))
       )
         issues.push(id + " 无需例行比价或拼单，保留影响本次体验的提示");
-      if (prices.test(sentence)) issues.push(id + " 具体价格须移到有当期依据的公告中");
+      if (prices.test(sentence)) {
+        const budgets = clauses.filter((c) => /预算|上限|控制在|不超过|以内|budget/iu.test(c));
+        const budget =
+          /预算|上限|控制在|不超过|以内|budget/iu.test(sentence) &&
+          !/售价|票价|收费|标价|低消|起售/u.test(sentence) &&
+          pricesMatch(
+            sentence.replace(/块钱|rmb/giu, "元"),
+            budgets.join("。").replace(/块钱|rmb/giu, "元"),
+          );
+        if (!budget) issues.push(id + " 具体价格须移到有当期依据的公告中");
+      }
       if (
         /《[^》]+》/.test(sentence) &&
         /上演|演出|唱段|讲的是|曲目|剧目|弹词|听《|书目/.test(sentence)
@@ -93,6 +105,13 @@ export function reviewAdvice({ brief, draft, topics = [], notes = [], words = []
       .map((f) => f.quote)
       .join("\n");
     const related = draft.arrangements.filter((row) => row.activityId === a.id);
+    for (const part of [...play, a.check, ...a.risks].flatMap((value) =>
+      value.split(/[。；，,;\n]/u),
+    )) {
+      const cutoff = closingEntry(part);
+      if (cutoff && !a.facts.some((f) => f.kind === "standing" && closingEntry(f.quote) === cutoff))
+        issues.push(a.id + " 停止入场时刻须有本活动的规则依据");
+    }
     inspect(
       a.id,
       [
