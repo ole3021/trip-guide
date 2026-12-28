@@ -97,18 +97,6 @@ for (const [name, edit, pattern] of [
     (r) => (r.research.pages[0]!.url = "https://example.org/?token=secret"),
     /网址/,
   ],
-  [
-    "unverified coordinates",
-    (r) =>
-      (r.draft.places[0]!.point = {
-        system: "WGS84",
-        lat: 31,
-        lon: 120,
-        precision: "entrance",
-        sourceId: "show",
-      }),
-    /坐标/,
-  ],
 ] satisfies [string, (r: Review) => void, RegExp][]) {
   test("reject " + name, () => assert.match(checkGuide(altered(edit)).join("\n"), pattern));
 }
@@ -141,12 +129,13 @@ for (const mode of ["free", "area"] as const) {
         delete a.announcement;
         delete a.fixedId;
       }
-      for (const p of draft.places) delete p.point;
       for (const a of draft.activities) a.facts = [];
       delete draft.activities[0]!.placeId;
     });
     assert.deepEqual(checkGuide(r), []);
+    delete r.points;
     const g = assemble(r);
+    assert.ok(g.places.every((p) => !p.point));
     assert.doesNotMatch(JSON.stringify(g), /"date"|"suggested"|"session"|"booking"/);
     assert.ok(renderGuide(g).includes(g.activities[0]!.how));
     assert.match(

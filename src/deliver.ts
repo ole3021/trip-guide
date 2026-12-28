@@ -22,13 +22,17 @@ export function assemble(review: Review, example = false): Guide {
   const { brief, research, draft } = review;
   const refs = new Set(draft.activities.flatMap((a) => a.facts.map((f) => f.sourceId)));
   for (const a of draft.arrangements) if (a.announcement) refs.add(a.announcement.sourceId);
-  for (const p of draft.places) if (p.point) refs.add(p.point.sourceId);
   const data = {
-    schemaVersion: 1 as const,
+    schemaVersion: 2 as const,
     example,
     mode: brief.mode,
     availability: "unknown" as const,
     ...draft,
+    places: draft.places.map(({ id, name, city, area, location }) => {
+      const place = { id, name, ...(city ? { city } : {}), area, location };
+      const point = Object.hasOwn(review.points ?? {}, id) ? review.points![id] : undefined;
+      return point ? { ...place, point } : place;
+    }),
     groups: draft.groups.map((g) => ({ ...g, unordered: brief.mode === "free" || !!g.unordered })),
     activities: draft.activities.map((a) => ({
       ...a,
@@ -163,13 +167,15 @@ export function renderGuide(guide: Guide) {
             (a.booking.window ? " " + range(a.booking.window) : ""),
         );
       timing.push("约 " + a.durationMinutes + " 分钟");
-      if (place)
+      if (place) {
+        const point = place.point;
         timing.push(
           place.name +
             " · " +
             place.location +
-            (place.point ? " [^" + place.point.sourceId + "]" : ""),
+            (point ? "（地图仅标示" + point.landmark + "一带）" : ""),
         );
+      }
       if (timing.length) lines.push(timing.join("　｜　"), "");
       if (a.announcement) {
         const { first, last, details, sourceId, caveat } = a.announcement;
@@ -231,6 +237,27 @@ export function renderGuide(guide: Guide) {
       "",
     );
   }
+  const points = guide.places.flatMap((place) => (place.point ? [place.point] : []));
+  if (points.length) {
+    lines.push(
+      "## 地图参考",
+      "",
+      "图上位置仅供认路。入口、集合处和拍摄机位请按文字和现场标志判断。",
+      "",
+    );
+    for (const point of points) {
+      const credits = Object.entries(point.coordinates).flatMap(([system, c]) => {
+        if (!c) return [];
+        if ("derived" in c) return ["GCJ02 由 WGS84 本地近似换算"];
+        const license =
+          c.license === "ODbL-1.0"
+            ? "[ODbL-1.0](https://www.openstreetmap.org/copyright)"
+            : c.license;
+        return [system + " · [" + c.attribution + "](<" + c.url + ">) · " + license];
+      });
+      lines.push("- " + point.landmark + "　" + credits.join("　｜　"));
+    }
+  }
   return lines.join("\n").trimEnd() + "\n";
 }
 
@@ -276,6 +303,13 @@ export async function deliver(
     const guide = assemble({ ...review, draft }, example);
     version = guide.version;
     summary = guide.title + " · 已保存到工作目录。" + (guide.gaps.length ? "部分资料待确认。" : "");
+    if (guide.places.length)
+      summary +=
+        " 地图参考 " +
+        guide.places.filter((p) => p.point).length +
+        "/" +
+        guide.places.length +
+        " 处。";
     files.push(
       { path: root + "guide.md", label: "阅读指南", content: renderGuide(guide) },
       {

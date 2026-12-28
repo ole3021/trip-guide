@@ -13,6 +13,27 @@ const work = join(root, "work");
 const file = join(root, "notes.md");
 await mkdir(work);
 await writeFile(file, "想在杭州拍一段水边的倒影，不设日期。\n订单号 PRIVATE-123");
+const catalog = join(root, "LOCAL-ONLY.places.json");
+await writeFile(
+  catalog,
+  JSON.stringify({
+    city: "杭州",
+    region: "mainland",
+    points: [
+      {
+        name: "测试拍照点",
+        kind: "landmark",
+        WGS84: {
+          lat: 30,
+          lon: 120,
+          attribution: "LOCAL-ONLY",
+          license: "test",
+          url: "https://example.org/test",
+        },
+      },
+    ],
+  }),
+);
 const replies = [];
 const requests = [];
 const server = createServer(async (req, res) => {
@@ -103,10 +124,19 @@ try {
     title: "桥下的倒影",
     intro: "沿岸找光",
     preparation: [],
-    places: [],
+    places: [
+      {
+        id: "lake",
+        name: "测试拍照点",
+        area: "湖边",
+        location: "看岸边标志",
+        point: { lat: 0, lon: 0 },
+      },
+    ],
     activities: [
       {
         id: "photo",
+        placeId: "lake",
         name: "拍倒影",
         summary: "在水边等船掠过一段倒影。",
         features: ["photography", "scenery"],
@@ -173,7 +203,7 @@ try {
 
     const start = await run(
       "main",
-      ...(interactive ? ["--file", file] : ["--prompt", "杭州水边随拍"]),
+      ...(interactive ? ["--file", file, "--file", catalog] : ["--prompt", "杭州水边随拍"]),
     );
     let result = start.result;
     if (interactive) {
@@ -201,6 +231,16 @@ try {
       await readFile(result.outcome.files.find((f) => f.path.endsWith(".json")).path, "utf8"),
     );
     assert.equal(guide.example, false);
+    assert.equal(guide.schemaVersion, 2);
+    assert.equal(guide.places[0].point?.coordinates.WGS84.lat, interactive ? 30 : undefined);
+    if (interactive) {
+      const point = guide.places[0].point;
+      assert.equal(point.preferredSystem, "GCJ02");
+      assert.equal(point.coordinates.GCJ02.derived.from, "WGS84");
+      assert.equal(point.coordinates.GCJ02.lon, 120.0046604);
+      assert.equal(point.coordinates.GCJ02.attribution, "LOCAL-ONLY");
+    }
+    assert.ok(!requests.some((body) => body.includes("LOCAL-ONLY")));
     assert.equal(guide.mode, "free");
     assert.equal(guide.activities[0].summary, draft.activities[0].summary);
     assert.deepEqual(guide.activities[0].features, ["photography", "scenery"]);

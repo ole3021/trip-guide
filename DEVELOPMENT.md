@@ -45,7 +45,7 @@ The intent Agent records whether the user wants a guide, a comparison or an answ
 
 Run `bun run handoff` to write the sample `guide.md`, `guide.json` and JSON Schema `guide.schema.json` into `.local/handoff/`. The public [sample](examples/suzhou.md) is a checked copy of the Markdown. The export validates the reader data against the strict schema in `src/contract.ts`. Types are inferred from the same schema. The validation in `src/validate.ts` also checks relationships between IDs, which the structural schema alone cannot express.
 
-## Static guide v1
+## Static guide v2
 
 `src/contract.ts` defines the draft and the public data. `assemble` in `src/deliver.ts` projects the shareable fields for the public `Guide` type. `schemaVersion` describes the format. `version` identifies one exact package by a digest over the data before adding that field. A reader should keep edits scoped to that version and leave the original immutable.
 
@@ -71,7 +71,57 @@ choicesFor(guide, saturday, { feature: "exhibition", selected }); // visit, exhi
 choicesFor(guide, saturday, { selected }); // full pool
 ```
 
-Filtering does not edit the guide or selection. A shared choice remains visible as selected. List and map clients can resolve the same IDs. Missing coordinates must leave details accessible. Place points include the coordinate system and may indicate only an area.
+Filtering does not edit the guide or selection. A shared choice remains visible as selected. List and map clients can resolve the same IDs. Missing coordinates must leave details accessible. Version 2 replaces the single `place.point.system` and pair from v1. A reader must support the new point format before accepting v2.
+
+### Offline locations
+
+The `locate` Code Step runs after editorial review. It reads optional UTF-8 files ending in `.places.json` locally, one city per file. Only the matches enter the Step result, so a retry of the save Step reuses the same points. Files stay outside the planning material and preference history. For example, save the following as `suzhou.places.json`.
+
+```json
+{
+  "city": "苏州",
+  "region": "mainland",
+  "points": [
+    {
+      "kind": "landmark",
+      "name": "苏州博物馆本馆",
+      "WGS84": {
+        "lat": 31.32514,
+        "lon": 120.62354,
+        "url": "https://www.wikidata.org/wiki/Special:EntityData/Q998042.json",
+        "license": "CC0-1.0",
+        "attribution": "Wikidata contributors"
+      }
+    }
+  ]
+}
+```
+
+Each record describes one landmark. It needs a `name`, a `kind` and at least one of `WGS84` and `GCJ02`. Provide authorized coordinates with a public URL, license, attribution and optional ISO timestamp `retrievedAt` per pair. A row containing both must identify the same physical location. The supplier is responsible for the city, region, rights and identity. An unreadable file, invalid record or ambiguous match cannot supply a point.
+
+`src/gazetteer.ts` matches a place's `city`. A single file also permits a city at the start of the trip overview when the place omits it. Multiple files require explicit cities and a match in only one file. Optional `district`, `aliases` and a numeric string `houseNumber` can distinguish names. A named `intersection` (东路与西路交叉口) or `address` in the directions takes priority over a `landmark`, then an exact `road`. Rules beyond exact names target Chinese directions. Equal matches are omitted unless they share a name and lie within approximately 40 m in a shared system. The first record is kept intact.
+
+To create a local file from an [OpenStreetMap](https://www.openstreetmap.org/copyright) extract, use [uv](https://docs.astral.sh/uv/) and a city extract such as [Shanghai](https://download.geofabrik.de/asia/china/shanghai/). Run `python3 test/osm-places.py` separately to verify the importer on a synthetic city. The first invocation installs the script's pinned Python dependencies. Processing is local.
+
+```sh
+uv run scripts/osm-places.py shanghai-latest.osm.pbf shanghai.places.json --city 上海 --region mainland
+```
+
+Choose `--region other` outside mainland China. Use `--bounds WEST SOUTH EAST NORTH` to restrict a regional file to one city. Use a small extract because the importer keeps a node index in memory. It covers selected named nodes, buildings, bridge segments and road junctions with a shared node. It skips complex relations and does not locate entrances. The output is a local index of OSM data under ODbL 1.0. Retain attribution and follow [OSM licensing and attribution requirements](https://www.openstreetmap.org/copyright) when publishing.
+
+### Public landmark lookup
+
+Without any place file, `src/wikidata.ts` accepts only a city and a public landmark attested together in a public page already read by the Run. The draft's optional `reference` supplies the region and a name that also appears in the place's name or directions. This hint is private to planning. No coordinates from the model are accepted. The code submits each distinct public name separately to Wikidata, then fetches claims for the matching item IDs. The lookup has a separate limit of ten names and one batch, with a 15-second deadline. It makes no requests for decisions, unavailable web research or the offline sample.
+
+A hit needs an exact name, a single best-rank Earth [coordinate](https://www.wikidata.org/wiki/Property:P625) of sufficient precision and a unique match within roughly 40 km of the city reference. These heuristics can miss suburbs, transliterations and aliases. They do not prove identity. The offline sample uses saved [Wikidata](https://www.wikidata.org/wiki/Wikidata:Licensing) and [Wikipedia](https://zh.wikipedia.org/wiki/苏州评弹博物馆) references.
+
+### Coordinate selection
+
+The optional `places[].point` holds the matched `landmark`, `precision: "area"`, `preferredSystem` and `coordinates` keyed by datum. The regional preference is `GCJ02` for `mainland` and `WGS84` for `other`. The reader must always choose a coordinate compatible with the actual basemap. Keep the text and skip the marker if the required key is missing. Retain the selected source's attribution, license and conversion notice.
+
+- For mainland landmarks with only WGS84, [gcoord](https://github.com/hujiulong/gcoord) supplies a local approximate GCJ02 display pair. It inherits the original source credits and includes `derived: { from: "WGS84", method: "gcoord@1.0.8" }`. It has no independent provider verification.
+- A supplied pair takes precedence. There is no inverse conversion, cross-record merge or coordinate averaging. Bounds and coarse checks reject impossible values, identical pairs, pairs at least 1.5 km apart and mainland pairs over 250 m from the expected conversion. These thresholds screen errors and do not guarantee accuracy.
+- The Loom produces a local data package only. Map rendering, provider authorization and public deployment are separate concerns.
 
 ### Facts, time and checks
 
@@ -83,8 +133,8 @@ Only an arrangement can have a dated `announcement`. Its `first` and `last` are 
 
 - `src/commitments.ts` compares the selected object, speaker, date, time and reservation status with the surrounding user statement and later corrections. It also checks for omitted explicit commitments. A single entry time is preserved in the arrangement's `idea` without inventing an interval. A named work can match a dated announcement when the claim and supporting excerpt both name it. Keep the reusable title general.
 - `src/schedule.ts` checks entry deadlines separately from closing times. A stated stop time excludes arrivals at or after the cutoff. For ordered groups it simulates the default and each linked substitution against the same neighbors, including transfers, visit duration and total walking. An unordered checklist keeps optional visits independent. No check predicts travel time or validates arbitrary combinations of reader edits.
-- A candidate whose participation depends on an unresolved condition can remain in the pool. The draft's `pending` text is included in the exported `idea`. The candidate cannot be a default or a linked substitute. The public schema is unchanged.
-- `src/evidence.ts` checks excerpts, amounts, time ranges, local announcement context and the precision of a coordinate pair. Coordinates require evidence of the datum in the source or curated source metadata. A readable location survives without a map point. These are bounded checks. They cannot establish the meaning of every sentence, infer unstated conditions or guarantee that an extracted commitment is complete.
+- A candidate whose participation depends on an unresolved condition can remain in the pool. The draft's `pending` text is included in the exported `idea`. The candidate cannot be a default or a linked substitute. This rule does not add a reader field.
+- `src/evidence.ts` checks excerpts, amounts, time ranges and local announcement context. The model supplies text only. The draft parser drops coordinates from model responses. A readable location survives without a map point. These are bounded checks. They cannot establish the meaning of every sentence, infer unstated conditions or guarantee that an extracted commitment is complete.
 
 ### Public research
 

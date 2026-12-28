@@ -40,12 +40,15 @@ export function clean(s: string) {
     : cleaned;
 }
 
+export const isGazetteer = (path: string) => /\.places\.json$/i.test(path);
+
 export async function readRequest(input: LoomInput, fs: Pick<FileApi, "read">) {
   if (input.folders?.length) throw new Error("请直接选择文本或 Markdown 文件。");
   const notes: string[] = [];
   for (const path of input.files ?? []) {
+    if (isGazetteer(path)) continue;
     if (!/\.(?:txt|md|markdown)$/i.test(path))
-      throw new Error("支持 .txt、.md 和 .markdown 文件。");
+      throw new Error("支持 .txt、.md、.markdown 和可选的 .places.json 地名表。");
     const content = await fs.read({ path });
     if (content.includes("\0")) throw new Error("请提供 UTF-8 文本文件。");
     notes.push(content);

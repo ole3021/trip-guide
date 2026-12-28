@@ -294,26 +294,3 @@ export function statedHours(quote: string) {
   const [start, end] = ranges[0]!.match(/\d\d:\d\d/gu) ?? [];
   if (start && end && start < end) return { start, end };
 }
-
-// Two unrelated numbers on a page cannot identify a point. Keep precision and
-// coordinate system tied to the same local passage as the pair.
-type Point = NonNullable<Review["draft"]["places"][number]["point"]>;
-export function supportsPoint({ text, coordinateSystem }: Page, point: Point) {
-  const values = [...text.matchAll(/(?<![.\d])-?\d{1,3}\.\d+(?![.\d])/gu)];
-  for (const [i, left] of values.entries()) {
-    const right = values[i + 1];
-    if (!right || right.index - left.index > 60) continue;
-    const a = Number(left[0]),
-      b = Number(right[0]);
-    if (!((a === point.lat && b === point.lon) || (a === point.lon && b === point.lat))) continue;
-    const fragment = text.slice(left.index + left[0].length, right.index);
-    if (/[;；。]|\n\s*\n/u.test(fragment)) continue;
-    const local = text.slice(Math.max(0, left.index - 65), right.index + right[0].length + 65);
-    if (/已脱敏|仅为示意|redacted/iu.test(local)) continue;
-    if (point.precision === "entrance" && !/入口|大门|entrance/iu.test(local)) continue;
-    const systems = local.toUpperCase().match(/(?:WGS[- ]?84|GCJ[- ]?02|BD[- ]?09)/gu) ?? [];
-    if (systems.some((system) => system.replace(/[- ]/gu, "") !== point.system)) continue;
-    if (systems.length || coordinateSystem === point.system) return true;
-  }
-  return false;
-}

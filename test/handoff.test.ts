@@ -23,7 +23,7 @@ test("a reader accepts the exported contract, not unpublished evidence or incide
     guide.places.map((p) => p.point?.precision),
     [undefined, "area", "area", "area", "area"],
   );
-  assert.equal(guide.places[2]!.point!.system, "WGS84");
+  assert.equal(guide.places[2]!.point!.preferredSystem, "GCJ02");
   assert.equal(
     renderGuide(guide),
     readFileSync(new URL("../examples/suzhou.md", import.meta.url), "utf8"),

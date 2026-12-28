@@ -104,7 +104,7 @@ ${JSON.stringify(featureLabels)}
 
 核实：
 - lookup 只说明发现方式。读原文核实发布者、对象、所在区段、日期、计量单位和例外。分别核实同址项目，不能跨项目、跨年份拼接。亲历检索的内容用于体验背景。涉及能否参与、有效期和规则的判断，优先核对适用的一手依据。原文相互冲突时核对适用范围，仍不清楚就保留改变决策的疑点。
-- facts 与答疑 facts 只留影响取舍的少量事实，每条以 sourceId 指向 research.pages，quote 连续短摘原文，claim 概括这一条的实际含义。数字、日期、单位及专名必须直接出现在同一条引文里。把结合本次行程的时间建议、年份推算和解读放在 facts 之外。亲历和实地观察以 background 关联出处，提炼有用的行动与条件，不必逐条提示可靠性，注意页面的发现途径并不能代表权威性。lookup 为 experience 仅用作体验参考。核实过的具体位置与当地细节也给出处。historical 只作往年参考。standing 仅用适用的正式规则。每项至多一个确定的常规 hours，原文含完整起止，另有停止入场时刻一并摘录，填 lastAdmission 并在 claim 中保留。只在原文同时明确坐标和坐标系时给 point，范围位置用 area，存疑就省略。
+- facts 与答疑 facts 只留影响取舍的少量事实，每条以 sourceId 指向 research.pages，quote 连续短摘原文，claim 概括这一条的实际含义。数字、日期、单位及专名必须直接出现在同一条引文里。把结合本次行程的时间建议、年份推算和解读放在 facts 之外。亲历和实地观察以 background 关联出处，提炼有用的行动与条件，不必逐条提示可靠性，注意页面的发现途径并不能代表权威性。lookup 为 experience 仅用作体验参考。核实过的具体位置与当地细节也给出处。historical 只作往年参考。standing 仅用适用的正式规则。每项至多一个确定的常规 hours，原文含完整起止，另有停止入场时刻一并摘录，填 lastAdmission 并在 claim 中保留。每处 places 只写地点文字，尽量给出确切城市 city、含行政区的 area 和稳定的公开地标全称。location 用文字描述可识别的路口、门牌或起点；入口、集合处和拍摄机位另写现场辨识方法。遗漏信息不能猜测，不输出经纬度。若调研原文写明城市和同一公开地标，在 places 的 city 填城市名，reference.landmark 填能在名称或位置中直接辨认的公开地标原名，reference.region 仅中国大陆填 mainland，其他地区填 other。道路、街区、私人地点、地址、区域不确定或无原文印证时省略 reference。
 - 随日期变化的内容、票价、销售方式仅放在对应安排的 announcement。first 和 last 为含首尾的完整日期，单日相同。quote 包含完整日期区间及正式场次的起止。session 仅用原文 HH:mm。details 每条各给同一公告同一项目的 quote。caveat 简述可能变动和核实途径。缺适用依据就省略具体事实，不得绕到正文里断言。不要在正文输出原文、链接或内部过程。`,
   resultSchema: z.union([draftSchema, decisionSchema]).transform((draft) => ({ draft })),
 });

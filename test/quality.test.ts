@@ -331,27 +331,6 @@ test("one budget covers discovery, all critical conditions and both field report
     assert.ok(result.pages.some((p) => p.url.endsWith("/" + name + "1")));
 });
 
-test("place coordinates must be a supported pair with the right precision and datum", () => {
-  const { r } = fixture();
-  const point = r.draft.places.find((p) => p.point)!.point!;
-  const page = r.research.pages.find((p) => p.id === point.sourceId)!;
-  for (const text of [
-    "WGS-84 " + point.lat + "0; " + point.lon,
-    "GCJ02 " + point.lat + ", " + point.lon,
-    "WGS84 " + point.lat + "1, " + point.lon,
-    "WGS84 " + point.lat + ", " + point.lon + "（精度已脱敏）",
-  ]) {
-    page.text = text;
-    assert.match(checkGuide(r).join(" "), /位置未核实/);
-  }
-  page.text = "WGS-84 " + point.lat + ", " + point.lon;
-  assert.deepEqual(checkGuide(r), []);
-  point.precision = "entrance";
-  assert.match(checkGuide(r).join(" "), /位置未核实/);
-  page.text = "主入口 " + page.text;
-  assert.deepEqual(checkGuide(r), []);
-});
-
 test("an answer distinguishes arrival, dated exceptions, entry deadlines and closing time", () => {
   const { r, venue } = fixture();
   r.brief.request = "question";

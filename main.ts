@@ -2,7 +2,9 @@ import { ask, code, loomInputSchema, workflow } from "@intloom/loom-sdk";
 import type { Brief, EditorialReview, Research } from "./src/contract.ts";
 import { deliver, needsRevision, resultSchema } from "./src/deliver.ts";
 import { assess, compose, orient, propose, scope } from "./src/planning.ts";
-import { clean, readRequest, researchTrip } from "./src/research.ts";
+import { wikidataPoints } from "./src/wikidata.ts";
+import { matchCity, readGazetteer, type Point } from "./src/gazetteer.ts";
+import { clean, isGazetteer, readRequest, researchTrip } from "./src/research.ts";
 import { learn, planPreferences, targetQueries, type Plan } from "./src/preferences.ts";
 import { checkCommitments, checkDocument } from "./src/validate.ts";
 
@@ -68,9 +70,54 @@ const followUp = code({
   },
 });
 const review = code({ fn: (input: EditorialReview) => checkDocument(input) });
+type Delivery = EditorialReview & { words: string[]; plan: Plan };
+const locate = code({
+  async fn(input: Delivery & { maps: string[] }, context) {
+    const { maps, ...review } = input;
+    const { draft, brief, research } = review;
+    if ("decision" in draft || !draft.places.length || checkDocument(review).length)
+      return { ...review, invalidCatalog: false };
+    if (!maps.length) {
+      const points = await wikidataPoints(draft.places, research, context.signal);
+      return { ...review, points, invalidCatalog: false };
+    }
+    const points: Record<string, Point> = {};
+    let invalidCatalog = false;
+    const seen = new Set<string>();
+    for (const path of maps) {
+      let catalog;
+      try {
+        catalog = readGazetteer(await context.fs.read({ path }));
+      } catch {
+        context.signal.throwIfAborted();
+      }
+      if (!catalog?.points.length) {
+        invalidCatalog = true;
+        continue;
+      }
+      for (const [id, point] of Object.entries(
+        matchCity(draft.places, maps.length === 1 ? brief.overview : "", catalog),
+      )) {
+        if (seen.has(id)) {
+          delete points[id];
+          invalidCatalog = true;
+        } else points[id] = point;
+        seen.add(id);
+      }
+    }
+    return { ...review, points, invalidCatalog };
+  },
+});
+
 const save = code({
-  async fn(input: EditorialReview & { words: string[]; plan: Plan }, context) {
-    const result = await deliver(input, context);
+  async fn(input: Delivery & { invalidCatalog: boolean }, context) {
+    let result = await deliver(input, context);
+    if (result.data.status === "saved" && input.invalidCatalog) {
+      result = {
+        ...result,
+        summary: result.summary + " 部分地名表内容不可用，请检查文件或重复地点。",
+      };
+    }
     if (result.data.status === "saved") {
       try {
         await learn(input.words, input.plan, context);
@@ -237,7 +284,7 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
     }),
     route: {
       select: (issues) => (issues.length ? "fix" : "ok"),
-      cases: { fix: "repair", ok: "save" },
+      cases: { fix: "repair", ok: "locate" },
     },
   })
   .step("repair", compose, {
@@ -254,8 +301,9 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
         issues,
       }),
   })
-  .step("save", save, {
-    input: (_, { steps }) => ({
+  .step("locate", locate, {
+    input: (_, { steps, input }) => ({
+      maps: input.files?.filter(isGazetteer) ?? [],
       brief: steps.revise ?? steps.scope!,
       research: steps.followUp ?? steps.research!,
       draft: (steps.repair ?? steps.compose!).draft,
@@ -264,6 +312,8 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
       plan: steps.reconsider ?? steps.consider!,
       topics: (steps.reconsider ?? steps.consider!).topics,
     }),
+  })
+  .step("save", save, {
     route: "[END_WORKFLOW]",
   })
   .map("unconfirmed", (issues) => needsRevision([...issues]))

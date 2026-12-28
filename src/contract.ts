@@ -1,3 +1,4 @@
+import { pointSchema, type Point } from "./gazetteer.ts";
 import { z } from "@intloom/loom-sdk/zod";
 
 export const text = z.string().trim().min(1);
@@ -80,20 +81,14 @@ const proof = detail.extend({
   lastAdmission: time.optional().describe("停止入场的时刻，原文须明确区分闭馆与入场"),
   hours: window.optional().describe("常规开放区间，须见于本条引文"),
 });
-const place = z.strictObject({
+// Model replies may include obsolete numeric guesses. Only Code can supply a map point.
+const place = z.object({
   id,
   name: text,
+  city: text.optional(),
+  reference: z.strictObject({ landmark: text, region: z.enum(["mainland", "other"]) }).optional(),
   area: text,
   location: text,
-  point: z
-    .strictObject({
-      system: z.enum(["WGS84", "GCJ02", "BD09"]),
-      precision: z.enum(["entrance", "area"]),
-      lat: z.number().min(-90).max(90),
-      lon: z.number().min(-180).max(180),
-      sourceId: id,
-    })
-    .optional(),
 });
 const activity = z.strictObject({
   id,
@@ -154,7 +149,6 @@ export type Page = {
   url: string;
   lookup?: "overview" | "reference" | "experience";
   publishedAt?: string;
-  coordinateSystem?: NonNullable<Draft["places"][number]["point"]>["system"];
   retrievedAt: string;
   truncated: boolean;
   text: string;
@@ -170,6 +164,7 @@ export type Review = {
   brief: Brief;
   research: Research;
   draft: Draft;
+  points?: Record<string, Point>;
   words?: string[];
   notes?: string[];
   topics?: string[];
@@ -177,7 +172,10 @@ export type Review = {
 
 // The reader receives references and display facts, never research text or the user's evidence.
 export const guideSchema = draftSchema.extend({
-  schemaVersion: z.literal(1),
+  schemaVersion: z.literal(2),
+  places: z.array(
+    place.omit({ reference: true }).strict().extend({ point: pointSchema.optional() }),
+  ),
   version: z.string().regex(/^[a-f0-9]{64}$/),
   mode,
   example: z.boolean(),
@@ -215,7 +213,7 @@ export const guideSchema = draftSchema.extend({
 });
 export type Guide = z.infer<typeof guideSchema>;
 
-// A decision has no route or reader state. Delivery keeps the v1 route format separate.
+// A decision has no route or reader state. Delivery keeps the route format separate.
 export const decisionSchema = z.strictObject({
   decision: z.enum(["comparison", "question", "infeasible"]),
   title: text,

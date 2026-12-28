@@ -32,6 +32,24 @@ The built-in web service uses Tavily when the Kernel starts with `TAVILY_API_KEY
 
 Leave out identities, booking numbers, credentials, private links and home addresses. The model receives the planning material, including file contents after basic filtering, and excerpts from public pages. The web provider receives search terms and page URLs. The local Run retains its history and source material. Automatic filtering cannot recognize every sensitive detail. Review both files before sharing.
 
+## Find places on a map
+
+The guide can include approximate landmark coordinates and source credits. With web research and no local place file, Trip Guide can look up public names in Wikidata without an API key. It sends only city and landmark names found together on an already read public page, then Wikidata item IDs. A failed or ambiguous lookup leaves the directions intact. No map service is needed to read the files.
+
+For mainland China, a known international coordinate can also supply an approximate Chinese display coordinate through a local calculation. The guide marks converted values separately. Outside mainland China, the international coordinate is preferred. Use only coordinates compatible with your map.
+
+### Use local data instead
+
+You can attach local `.places.json` files with public landmarks, one per city. This disables Wikidata lookups for the entire Run. Include the city in your trip request. The [file format and example](DEVELOPMENT.md#offline-locations) describe how to prepare the file. Supply only coordinates you have permission to copy into a guide.
+
+```sh
+intloom run ./dist --entry main --work-dir . --prompt '苏州一天，去苏州博物馆本馆。' --file ./suzhou.places.json
+```
+
+Location matching runs locally at delivery and requires no map account or network requests. Keep the files available until the Run finishes. The model and public web service do not receive their paths or contents. The guide includes matched landmarks, coordinates and source credits. The attachment path can appear in local Run history.
+
+Look for **地图参考** in the Markdown. A point represents an area around the named landmark. Follow the written instructions and signs for entrances, meeting places and photo positions. Without a clear match, your guide keeps the directions and omits the point. The offline example uses its own saved references.
+
 ## Use preferences across trips
 
 Learning starts **off**. To opt in once, choose **Manage local preferences** with `enable`. This operation runs locally without a model. You can plan normally without enabling it.

@@ -5,7 +5,6 @@ import { publicSource, safeText } from "./research.ts";
 
 import {
   ruleContext,
-  supportsPoint,
   clockText,
   pricesMatch,
   coversDates,
@@ -53,14 +52,6 @@ export function checkGuide(review: Review) {
   for (const page of sources.values()) {
     if (!publicSource(page.url) || !Number.isFinite(Date.parse(page.retrievedAt)))
       issues.push(page.id + " 来源网址或读取时间无效");
-  }
-  for (const place of places.values()) {
-    if (place.point) {
-      const page = sources.get(place.point.sourceId);
-      if (!page || !supportsPoint(page, place.point)) {
-        issues.push(place.id + " 位置未核实，请省略坐标");
-      }
-    }
   }
   const verify = verifier(sources, issues);
   const admission = new Map<string, Admission>();
