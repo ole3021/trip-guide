@@ -338,12 +338,25 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
     output: ({ issues, packet }) => (issues.length ? issues : packet),
     route: {
       select: (result) => (Array.isArray(result) ? "fix" : "ok"),
-      cases: { fix: "repair", ok: "examine" },
+      cases: { fix: "correctDraft", ok: "examine" },
+    },
+  })
+  .step("correctDraft", compose, {
+    input: (issues, { steps }) =>
+      JSON.stringify({ ...steps.writing!, draft: steps.compose!.draft, issues }),
+  })
+  .map("corrected", ({ draft }, { steps }) => ({ ...steps.candidate!, draft }))
+  .step("checkDraft", review, {
+    input: (candidate, { steps }) => ({ trip: steps.current!.trip, candidate }),
+    output: ({ issues, packet }) => (issues.length ? issues : packet),
+    route: {
+      select: (result) => (Array.isArray(result) ? "stop" : "ok"),
+      cases: { stop: "unconfirmed", ok: "examine" },
     },
   })
   .step("examine", audit, {
     input: (packet) => String(packet),
-    output: (result, { steps }) => auditIssues(steps.candidate!, result),
+    output: (result, { steps }) => auditIssues(steps.corrected ?? steps.candidate!, result),
     route: {
       select: (issues) => (issues.length ? "fix" : "ok"),
       cases: { fix: "repair", ok: "locate" },
@@ -351,7 +364,11 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
   })
   .step("repair", compose, {
     input: (issues, { steps }) =>
-      JSON.stringify({ ...steps.writing!, draft: steps.compose!.draft, issues }),
+      JSON.stringify({
+        ...steps.writing!,
+        draft: (steps.corrected ?? steps.candidate!).draft,
+        issues,
+      }),
   })
   .map("replacement", ({ draft }, { steps }) => ({ ...steps.candidate!, draft }))
   .step("reviewRepair", review, {
@@ -375,7 +392,7 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
   })
   .step("locate", locate, {
     input: (_, { steps, input }) => ({
-      ...(steps.replacement ?? steps.candidate!),
+      ...(steps.replacement ?? steps.corrected ?? steps.candidate!),
       maps: input.files?.filter(isGazetteer) ?? [],
       plan: steps.reconsider ?? steps.consider!,
     }),

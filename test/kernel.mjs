@@ -527,6 +527,7 @@ try {
     },
     { ...both, needs: selected.slice(0, 1) },
     { ...both, needs: selected },
+    { ...draft, groups: [{ ...draft.groups[0], selected: ["broken"] }] },
     draft,
     approved,
     full,
@@ -555,10 +556,13 @@ try {
   );
   assert.deepEqual(guide.groups[0].selected, ["walk", "eat"]);
   assert.match(requests[59], /meal.*仍需保留/);
-  assert.match(requests[62], /meal.*需要逐项复核|需求与复核条目数量不符/);
+  assert.match(requests[61], /首选重复或跨组/);
+  assert.doesNotMatch(requests[62], /broken/);
+  assert.doesNotMatch(requests[63], /broken/);
+  assert.match(requests[63], /meal.*需要逐项复核|需求与复核条目数量不符/);
   assert.doesNotMatch(JSON.stringify(guide), /1A 和 2B|expectation|requests|reviewer|origin/);
   assert.equal(replies.length, 0);
-  assert.equal(requests.length, 64);
+  assert.equal(requests.length, 65);
 
   // Only the outstanding choice is asked again. Withdrawing it leaves the other one intact.
   replies.push(
@@ -609,9 +613,9 @@ try {
   for (const { path } of limited.files)
     assert.doesNotMatch(await readFile(path, "utf8"), /家常菜|晚餐我自理/);
   assert.equal(replies.length, 0);
-  assert.equal(requests.length, 71);
+  assert.equal(requests.length, 72);
   console.log(
-    "Verified three sample Runs, twelve main Runs, preference controls and 71 scripted replies.",
+    "Verified three sample Runs, twelve main Runs, preference controls and 72 scripted replies.",
   );
 } finally {
   server.close();

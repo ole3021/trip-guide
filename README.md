@@ -30,7 +30,7 @@ Use UTF-8 files ending in `.txt`, `.md` or `.markdown`. Keep the prompt and note
 
 The built-in web service uses Tavily when the Kernel starts with `TAVILY_API_KEY`. If it is running already, check `intloom runs --active` and restart the Kernel when idle. Keep the key in the startup environment and out of prompts, files and `--env`. Web access is optional.
 
-Leave out identities, booking numbers, credentials, private links and home addresses. The model receives the planning material, including file contents after basic filtering, and excerpts from public pages. The web provider receives search terms and page URLs. The local Run retains its history and source material. Automatic filtering cannot recognize every sensitive detail. A separate model call checks the draft against your request, answers and available sources. A revision can require another review. Check the delivered files before sharing.
+Leave out identities, booking numbers, credentials, private links and home addresses. The model receives the planning material, including file contents after basic filtering, and excerpts from public pages. The web provider receives search terms and page URLs. The local Run retains its history and source material. Automatic filtering cannot recognize every sensitive detail. A separate model call checks the draft against your request, answers and available sources. The draft can be corrected once before review and revised once after review. A revised draft is checked again. Check the delivered files before sharing.
 
 ## Find places on a map
 
