@@ -37,6 +37,10 @@ Planning follows these boundaries.
 
 The local tests exercise these rules separately from the scripted Kernel test. They do not measure open-ended language understanding or verify a live venue.
 
+## Answer or guide
+
+The intent Agent records whether the user wants a guide, a comparison or an answer to a specific question. A full guide requires a feasible default choice. A comparison, an answer or an explanation of infeasibility uses the internal decision schema, emits a single `guide.md` and returns `saved` with a digest of that file. There is no empty or placeholder reader package. Consumers should inspect the delivered items before looking for `guide.json`. Both paths check public content and evidence before writing. Unresolved checks return `needs_revision`.
+
 ## Reader handoff
 
 Run `bun run handoff` to write the sample `guide.md`, `guide.json` and JSON Schema `guide.schema.json` into `.local/handoff/`. The public [sample](examples/suzhou.md) is a checked copy of the Markdown. The export validates the reader data against the strict schema in `src/contract.ts`. Types are inferred from the same schema. The validation in `src/validate.ts` also checks relationships between IDs, which the structural schema alone cannot express.
@@ -75,10 +79,17 @@ Each activity has a stable name, short summary, rationale, instructions and prac
 
 Only an arrangement can have a dated `announcement`. Its `first` and `last` are inclusive, with the same date for a single day. The notice carries a source, details such as program and price, and a caveat. Each detail needs its own excerpt from that source. An optional `session` must match a complete time range in the dated excerpt. Local `suggested` times may include early arrival. A `booking` records a user or simulated basis and an optional entry window. A retained entry constraint without a booking uses `fixedWindow`.
 
-`checkCommitments` compares commitments with original statements. A specific requested work can match a dated announcement when the claim and its source excerpt both name it. The reusable activity keeps its general title.
+### Validation boundaries
 
-`checkGuide` checks the recommended sequence, transfers, returns, walking limits and cited evidence. A checklist checks the individual options and retained commitments without assuming every option will be visited. For each linked choice, it intersects known visit windows with opening hours and daily availability. The candidate's duration and any full published session must fit. Missing times remain unknown. The Agent evaluates local context and participation requirements. The checks cannot infer unstated restrictions, verify travel estimates or establish the meaning of every sentence.
+- `src/commitments.ts` compares the selected object, speaker, date, time and reservation status with the surrounding user statement and later corrections. It also checks for omitted explicit commitments. A single entry time is preserved in the arrangement's `idea` without inventing an interval. A named work can match a dated announcement when the claim and supporting excerpt both name it. Keep the reusable title general.
+- `src/schedule.ts` checks entry deadlines separately from closing times. A stated stop time excludes arrivals at or after the cutoff. For ordered groups it simulates the default and each linked substitution against the same neighbors, including transfers, visit duration and total walking. An unordered checklist keeps optional visits independent. No check predicts travel time or validates arbitrary combinations of reader edits.
+- A candidate whose participation depends on an unresolved condition can remain in the pool. The draft's `pending` text is included in the exported `idea`. The candidate cannot be a default or a linked substitute. The public schema is unchanged.
+- `src/evidence.ts` checks excerpts, amounts, time ranges, local announcement context and the precision of a coordinate pair. Coordinates require evidence of the datum in the source or curated source metadata. A readable location survives without a map point. These are bounded checks. They cannot establish the meaning of every sentence, infer unstated conditions or guarantee that an extracted commitment is complete.
 
-Search snippets only identify pages to read. Discovery precedes targeted checks of activities and alternatives, including revisions, with a bounded number of public pages. Excerpts establish provenance. Live availability remains unknown.
+### Public research
+
+Discovery samples the region and relevant field reports before a proposal. Detailed research follows the latest proposal or revised request. Preference queries can use spare room. A change to the overview after a revision retires earlier pages from the writing context. The research stages share a limit of 20 requests, counting unsuccessful reads. A search result only identifies a page to read. When pages are available the evidence review can spend reserved capacity on one unresolved condition that could change the choice. The last three requests allow a search and up to two reads, preferring another publisher for the second read. Failed lookups remain internal diagnostics. Trip-specific uncertainty belongs with the affected choice. It adds a model call and may omit the follow-up query.
+
+Local research records distinguish a discovery query, a reference lookup and a search for firsthand experience. These labels describe how a page was found. The Agent still needs to check the publisher, subject, effective dates and exceptions. Experience lookups can support background observations. Official rules and announcements require independent evidence. Live availability remains unknown. Original pages, lookup labels, private statements and preference data stay outside the public package.
 
 The fixture in `src/suzhou.ts` contains eight activities and nine arrangements. Its three pools of 2, 5 and 2 choices support 8,150 ordered selections including empty days when each arrangement is selected at most once. The test enumerates these combinations without implementing a reader, sharing service or short-code protocol.

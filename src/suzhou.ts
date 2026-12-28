@@ -47,24 +47,28 @@ const sources = [
     id: "museum-area",
     retrievedAt: "2026-12-28T04:33:29.708Z",
     url: "https://www.wikidata.org/wiki/Special:EntityData/Q998042.json",
+    coordinateSystem: "WGS84" as const,
     text: "31.32514 120.62354",
   },
   {
     id: "venue-area",
     retrievedAt: "2026-12-28T04:33:29.320Z",
     url: "https://zh.wikipedia.org/wiki/苏州评弹博物馆",
+    coordinateSystem: "WGS84" as const,
     text: "31.31474°N 120.63091°E",
   },
   {
     id: "canal-area",
     retrievedAt: "2026-12-28T04:33:29.580Z",
     url: "https://www.wikidata.org/wiki/Special:EntityData/Q10281548.json",
+    coordinateSystem: "WGS84" as const,
     text: "31.31525 120.62981",
   },
   {
     id: "tower-area",
     retrievedAt: "2026-12-28T04:33:29.591Z",
     url: "https://www.wikidata.org/wiki/Special:EntityData/Q836041.json",
+    coordinateSystem: "WGS84" as const,
     text: "31.3245 120.615",
   },
 ];

@@ -62,13 +62,17 @@ The local Loom Store is shared across working directories for the same local bui
 
 ## Read the result
 
-A successful Run saves two files in `trip-guide-<run-id>/` under the working directory.
+Open the result in `trip-guide-<run-id>/` under the working directory. If you only asked for a comparison or a specific answer, read **guide.md**. When a constraint rules out every workable plan, the same file explains why and what would have to change. These answers have no itinerary to load into a map.
+
+A full guide contains two files.
 
 - **guide.md** presents the recommendation, alternatives, practical notes and sources.
 - **guide.json** contains the same guide as a versioned static package for a reader or map. It leaves out research excerpts, reservation credentials and alternative full itineraries.
 
 Look for short labels such as 看展 (exhibition) or 品茶 (tea) beside each summary. Read the activity on its own for tips on taking part and deciding if it suits you. A visit can include separate times for suggested arrival, an announced performance and a personal booking. Check the dates on a program or ticket notice before relying on it.
 
+Firsthand reports and local guides help identify where to stand, what to notice and when an experience is worth the trip. Look at the cited sources for the conditions that affect your choice. An activity marked 确认后再考虑 stays in the activity pool until you can check an important condition. It is left out of the suggested route and direct replacements.
+
 If public web access is unavailable, expect explicit gaps. A page can establish a published rule or event. Check live availability, weather and closures directly with the venue. Timing and walking estimates are approximate. Trip Guide does not publish files, make or cancel bookings, track visits or adjust the schedule while you travel.
 
-Check the outcome and both file paths. If checks still fail after revision, the result lists outstanding issues and withholds the guide. A failed write can leave a readable Markdown file. Repeating a Run creates a separate directory. Resuming an interrupted delivery preserves existing files and stops if their contents have changed.
+Check the outcome and the paths it lists. If checks still fail after revision, the result lists outstanding issues and withholds the guide. A failed write can leave a readable Markdown file. Repeating a Run creates a separate directory. Resuming an interrupted delivery preserves existing files and stops if their contents have changed.

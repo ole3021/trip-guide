@@ -73,7 +73,8 @@ test("search first, read once per URL, store original pages locally and never tr
   assert.equal(research.pages[0]!.text, "只在现场购票");
   assert.equal(original.length, 1);
   assert.doesNotMatch(JSON.stringify(research), /保证有票/);
-  assert.match(research.gaps[0]!, /timed_out/);
+  assert.match(research.diagnostics![0]!, /timed_out/);
+  assert.deepEqual(research.gaps, []);
 });
 
 test("unconfigured web and unsafe queries explicitly degrade, cancellation propagates", async () => {
@@ -98,7 +99,8 @@ test("unconfigured web and unsafe queries explicitly degrade, cancellation propa
   };
   const result = await researchTrip(brief, context);
   assert.deepEqual(result.pages, []);
-  assert.match(result.gaps.join("\n"), /已跳过.*\n.*未配置网页检索/);
+  assert.match(result.diagnostics![0]!, /已跳过/);
+  assert.match(result.gaps.join("\n"), /未配置网页检索/);
   controller.abort();
   await assert.rejects(researchTrip(brief, context), /abort/i);
 });

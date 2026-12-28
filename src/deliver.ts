@@ -1,8 +1,14 @@
 import { createHash } from "node:crypto";
 import { outcome, outcomeSchema, type CodeContext, type FileApi } from "@intloom/loom-sdk";
 import { z } from "@intloom/loom-sdk/zod";
-import { featureLabels, type Feature, type Guide, type Review } from "./contract.ts";
-import { checkGuide } from "./validate.ts";
+import {
+  featureLabels,
+  type Feature,
+  type Guide,
+  type EditorialReview,
+  type Review,
+} from "./contract.ts";
+import { checkDocument } from "./validate.ts";
 
 export const resultSchema = outcomeSchema(
   z.strictObject({
@@ -26,12 +32,14 @@ export function assemble(review: Review, example = false): Guide {
     groups: draft.groups.map((g) => ({ ...g, unordered: brief.mode === "free" || !!g.unordered })),
     activities: draft.activities.map((a) => ({
       ...a,
-      facts: a.facts.map(({ quote, ...fact }) => fact),
+      facts: a.facts.map(({ quote, lastAdmission, ...fact }) => fact),
     })),
-    arrangements: draft.arrangements.map(({ fixedId, announcement, ...a }) => {
+    arrangements: draft.arrangements.map(({ fixedId, announcement, pending, ...a }) => {
       const req = brief.fixed.find((item) => item.id === fixedId);
       return {
         ...a,
+        ...(req?.entryTime ? { idea: "保留入场时刻 " + req.entryTime + "。" + a.idea } : {}),
+        ...(pending ? { idea: "确认后再考虑 · " + pending + "　" + a.idea } : {}),
         ...(announcement
           ? {
               announcement: {
@@ -235,22 +243,48 @@ export function needsRevision(issues: string[]) {
 }
 
 export async function deliver(
-  review: Review,
+  review: EditorialReview,
   context: Pick<CodeContext, "runId" | "signal"> & { fs: Pick<FileApi, "stat" | "write" | "read"> },
   example = false,
 ) {
-  const issues = checkGuide(review);
+  const issues = checkDocument(review);
   if (issues.length) return needsRevision(issues);
-  const guide = assemble(review, example);
   const root = "trip-guide-" + context.runId + "/";
-  const files = [
-    { path: root + "guide.md", label: "阅读指南", content: renderGuide(guide) },
-    {
-      path: root + "guide.json",
-      label: "静态数据",
-      content: JSON.stringify(guide, null, 2) + "\n",
-    },
-  ];
+  const draft = review.draft;
+  const files = [];
+  let summary: string;
+  let version: string;
+  if ("decision" in draft) {
+    const lines = ["# " + draft.title, "", draft.conclusion, ""];
+    const used = new Set<string>();
+    for (const option of draft.options) {
+      lines.push("## " + option.name, "", option.tradeoff, "", option.condition, "");
+      for (const fact of option.facts) {
+        used.add(fact.sourceId);
+        lines.push("- " + fact.claim + " [^" + fact.sourceId + "]", "");
+      }
+    }
+    lines.push(draft.next, "");
+    for (const page of review.research.pages)
+      if (used.has(page.id))
+        lines.push("[^" + page.id + "]: <" + page.url + "> · " + page.retrievedAt, "");
+    const content = lines.join("\n");
+    files.push({ path: root + "guide.md", label: "旅行建议", content });
+    summary = draft.conclusion + " 已保存建议，未生成行程。";
+    version = createHash("sha256").update(content).digest("hex");
+  } else {
+    const guide = assemble({ ...review, draft }, example);
+    version = guide.version;
+    summary = guide.title + " · 已保存到工作目录。" + (guide.gaps.length ? "部分资料待确认。" : "");
+    files.push(
+      { path: root + "guide.md", label: "阅读指南", content: renderGuide(guide) },
+      {
+        path: root + "guide.json",
+        label: "静态数据",
+        content: JSON.stringify(guide, null, 2) + "\n",
+      },
+    );
+  }
   for (const { path, content } of files) {
     context.signal.throwIfAborted();
     const existing = await context.fs.stat({ path, followSymlinks: false });
@@ -260,8 +294,8 @@ export async function deliver(
     }
   }
   return outcome({
-    summary: guide.title + " · 已保存到工作目录。" + (guide.gaps.length ? "部分资料待确认。" : ""),
+    summary,
     items: files.map(({ path, label }) => ({ path, label, text: path })),
-    data: { status: "saved" as const, version: guide.version, issues: [] as string[] },
+    data: { status: "saved" as const, version, issues: [] as string[] },
   });
 }

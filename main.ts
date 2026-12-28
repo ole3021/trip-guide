@@ -1,10 +1,10 @@
 import { ask, code, loomInputSchema, workflow } from "@intloom/loom-sdk";
-import type { Brief, Review, Research } from "./src/contract.ts";
+import type { Brief, EditorialReview, Research } from "./src/contract.ts";
 import { deliver, needsRevision, resultSchema } from "./src/deliver.ts";
-import { compose, orient, propose, scope } from "./src/planning.ts";
+import { assess, compose, orient, propose, scope } from "./src/planning.ts";
 import { clean, readRequest, researchTrip } from "./src/research.ts";
 import { learn, planPreferences, targetQueries, type Plan } from "./src/preferences.ts";
-import { checkCommitments, checkGuide } from "./src/validate.ts";
+import { checkCommitments, checkDocument } from "./src/validate.ts";
 
 const load = code({
   async fn(input, context) {
@@ -26,18 +26,50 @@ const confirm = code({
 
 const discover = code({
   fn(brief: Brief, context) {
-    return researchTrip({ overview: brief.overview, focus: [] }, context);
+    return researchTrip(
+      {
+        overview: brief.overview,
+        focus: [],
+        ...(brief.request !== "question" && brief.experience?.length
+          ? { experience: brief.experience.slice(0, 1) }
+          : {}),
+      },
+      context,
+    );
   },
 });
 const research = code({
-  fn(input: { brief: Brief; initial: Research; topics: string[] }, context) {
-    const focus = targetQueries(input.brief.focus, input.topics);
-    return researchTrip({ ...input.brief, focus }, context, input.initial);
+  fn(input: { brief: Brief; initial: Research; topics: string[]; restart: boolean }, context) {
+    const { focus } = input.brief;
+    const experience = input.brief.experience?.length
+      ? input.brief.experience
+      : input.brief.request === "question"
+        ? []
+        : [focus[0]!.slice(0, 140) + " 亲历 游记 现场体验"];
+    const targeted = targetQueries(focus, input.topics).filter((q, i) => q !== focus[i]);
+    const extra = [
+      ...targeted,
+      ...targetQueries(experience, input.topics).filter((q, i) => q !== experience[i]),
+    ];
+    const remaining = Math.max(0, 7 - focus.length - experience.length - Number(input.restart));
+    return researchTrip(
+      { ...input.brief, focus: [...focus, ...extra.slice(0, remaining)], experience },
+      context,
+      input.initial,
+      input.restart,
+      3,
+    );
   },
 });
-const review = code({ fn: (input: Review) => checkGuide(input) });
+const followUp = code({
+  fn(input: { query: string | null; previous: Research }, context) {
+    if (!input.query) return input.previous;
+    return researchTrip({ overview: "", focus: [input.query] }, context, input.previous);
+  },
+});
+const review = code({ fn: (input: EditorialReview) => checkDocument(input) });
 const save = code({
-  async fn(input: Review & { words: string[]; plan: Plan }, context) {
+  async fn(input: EditorialReview & { words: string[]; plan: Plan }, context) {
     const result = await deliver(input, context);
     if (result.data.status === "saved") {
       try {
@@ -158,29 +190,46 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
     input: (_, { steps }) => ({
       brief: steps.revise ?? {
         ...steps.scope!,
-        focus: steps.consider!.topics.length
-          ? steps.scope!.focus
-          : (steps.propose!.focus ?? steps.scope!.focus),
+        focus: steps.propose!.focus ?? steps.scope!.focus,
+        ...(steps.propose!.experience ? { experience: steps.propose!.experience } : {}),
       },
       topics: (steps.reconsider ?? steps.consider!).topics,
       initial: steps.discover!,
+      restart: !!steps.revise && steps.revise.overview !== steps.scope!.overview,
     }),
+    route: {
+      select: (r) => (!r.unavailable && r.pages.length ? "assess" : "ready"),
+      cases: { assess: "assess", ready: "compose" },
+    },
+  })
+  .step("assess", assess, {
+    input: (research, { steps }) =>
+      JSON.stringify({
+        brief: steps.revise ?? steps.scope,
+        proposal: steps.revise ? undefined : steps.propose,
+        research,
+      }),
+  })
+  .step("followUp", followUp, {
+    input: (request, { steps }) => ({ query: request.query ?? null, previous: steps.research! }),
   })
   .step("compose", compose, {
     input: (_, { steps }) =>
       JSON.stringify({
         brief: steps.revise ?? steps.scope,
-        research: steps.research,
+        research: steps.followUp ?? steps.research,
+        followUp: steps.assess?.query,
         proposal: steps.revise ? undefined : steps.propose,
+        notes: steps.load!.notes,
         words: [steps.load!.prompt, steps.clarify ?? "", steps.decide ?? ""],
         topics: (steps.reconsider ?? steps.consider!).topics,
         tips: (steps.reconsider ?? steps.consider!).tips,
       }),
   })
   .step("review", review, {
-    input: (draft, { steps }) => ({
+    input: ({ draft }, { steps }) => ({
       brief: steps.revise ?? steps.scope!,
-      research: steps.research!,
+      research: steps.followUp ?? steps.research!,
       draft,
       notes: [...steps.load!.notes],
       words: [steps.load!.prompt, steps.clarify ?? "", steps.decide ?? ""],
@@ -195,8 +244,10 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
     input: (issues, { steps }) =>
       JSON.stringify({
         brief: steps.revise ?? steps.scope,
-        research: steps.research,
-        draft: steps.compose,
+        research: steps.followUp ?? steps.research,
+        followUp: steps.assess?.query,
+        draft: steps.compose!.draft,
+        notes: steps.load!.notes,
         words: [steps.load!.prompt, steps.clarify ?? "", steps.decide ?? ""],
         topics: (steps.reconsider ?? steps.consider!).topics,
         tips: (steps.reconsider ?? steps.consider!).tips,
@@ -206,8 +257,8 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
   .step("save", save, {
     input: (_, { steps }) => ({
       brief: steps.revise ?? steps.scope!,
-      research: steps.research!,
-      draft: steps.repair ?? steps.compose!,
+      research: steps.followUp ?? steps.research!,
+      draft: (steps.repair ?? steps.compose!).draft,
       notes: [...steps.load!.notes],
       words: [steps.load!.prompt, steps.clarify ?? "", steps.decide ?? ""],
       plan: steps.reconsider ?? steps.consider!,

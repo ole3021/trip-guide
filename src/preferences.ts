@@ -9,7 +9,7 @@ const rules = {
     context: tea,
     intent: /安静|清静|静坐|quiet/iu,
     topic: "茶座环境 安静座位",
-    tip: "写一句在落座前怎样辨别安静位置，例如先听门口和邻桌的声音。",
+    tip: "写一句在落座前怎样辨别安静位置，给出与这个场所相关的观察方法。",
   },
   linger: {
     context: tea,
@@ -240,7 +240,10 @@ export async function planPreferences(
       data.records = data.records.filter(({ key }) => changes.get(key) !== "forget");
       await write(ctx, data);
     }
-    const request = direct.replace(/听不懂|不懂方言|不熟悉|(?:不用|不要|无需|不必|别)再?追问/gu, "");
+    const request = direct.replace(
+      /听不懂|不懂方言|不熟悉|(?:不用|不要|无需|不必|别)再?追问/gu,
+      "",
+    );
     const applicable = data.records
       .filter(({ key, basis }) => {
         const rule = rules[key];
@@ -278,7 +281,7 @@ export function targetQueries(focus: string[], topics: string[]) {
   });
 }
 
-// Apply only after both files are saved. A management action invalidates pending updates.
+// Apply only after successful delivery. A management action invalidates pending updates.
 export async function learn(words: string[], plan: Plan, ctx: Context) {
   if (!plan.revision) return;
   const intent = interpretWords(words);

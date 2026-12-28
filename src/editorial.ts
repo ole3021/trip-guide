@@ -99,7 +99,7 @@ export function reviewAdvice({ brief, draft, topics = [], notes = [], words = []
         ...play,
         a.check,
         ...a.risks,
-        ...related.flatMap((row) => [row.idea, row.returnReason ?? ""]),
+        ...related.flatMap((row) => [row.idea, row.pending ?? "", row.returnReason ?? ""]),
       ],
       facts,
       tea,

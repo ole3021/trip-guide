@@ -266,8 +266,38 @@ try {
   assert.equal((await manage("disable")).enabled, false);
   assert.deepEqual(await manage("clear"), { enabled: false, preferences: [] });
   assert.equal(requests.length, 31);
+  replies.push(
+    { summary: "比较两种走法", scenes: [], firstChoice: "步道", tradeoff: "稍远" },
+    {
+      purpose: "只要比较",
+      flexible: "走法",
+      request: "comparison",
+      mode: "area",
+      dates: [],
+      fixed: [],
+      limits: [],
+      overview: "青湾",
+      focus: ["青湾步道", "青湾老街"],
+    },
+    { primary: "步道适合散步", comparisons: ["老街可沿途休息"] },
+    {
+      decision: "comparison",
+      title: "两种走法",
+      conclusion: "先看想走多久",
+      options: [
+        { name: "老街", tradeoff: "容易停留", condition: "不赶时间", facts: [] },
+        { name: "步道", tradeoff: "走得更远", condition: "体力充足", facts: [] },
+      ],
+      next: "行前确认通行情况",
+    },
+  );
+  const compared = (await run("main", "--prompt", "青湾步道和老街只做比较")).result.outcome;
+  assert.equal(compared.value.data.status, "saved");
+  assert.equal(compared.files.length, 1);
+  assert.match(await readFile(compared.files[0].path, "utf8"), /老街.*步道/s);
+  assert.equal(requests.length, 35);
   console.log(
-    "Verified three sample Runs, seven main Runs, preference controls and 31 scripted replies.",
+    "Verified three sample Runs, eight main Runs, preference controls and 35 scripted replies.",
   );
 } finally {
   server.close();
