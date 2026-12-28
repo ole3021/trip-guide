@@ -1,0 +1,14 @@
+loomProtocol: "0.8"
+name: Trip Guide
+description: Create a local guide with things to do, ways to change plans and sources to check.
+usage: standalone
+requireWorkDir: true
+entries:
+  main:
+    name: Plan a trip
+    description: Describe a trip or supply text or Markdown notes. Uses a model and public web research.
+    entry: ./main.ts
+  sample:
+    name: Explore Suzhou offline
+    description: Create the historical three-day example without a model or network.
+    entry: ./sample.ts

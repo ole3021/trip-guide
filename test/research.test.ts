@@ -1,0 +1,104 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { publicSource, readRequest, researchTrip } from "../src/research.ts";
+import { suzhou } from "../src/suzhou.ts";
+
+test("notes alone, combined request and privacy filtering", async () => {
+  const fs = {
+    async read() {
+      return "保留苏博，订单号 ABC123。\n看看平江路";
+    },
+  };
+  const notes = await readRequest({ files: ["/notes.md"] }, fs);
+  assert.match(notes.notes[0]!, /保留苏博/);
+  assert.doesNotMatch(JSON.stringify(notes), /ABC123/);
+  assert.deepEqual(
+    (await readRequest({ prompt: "想慢一点", files: ["/a.txt"] }, fs)).notes,
+    notes.notes,
+  );
+  await assert.rejects(readRequest({}, fs), /描述/);
+  await assert.rejects(readRequest({ files: ["/b.pdf"] }, fs), /支持/);
+});
+
+test("public links exclude credentials, private addresses and tokens", () => {
+  for (const url of [
+    "http://localhost/a",
+    "http://127.0.0.1",
+    "file:///etc",
+    "https://me@example.com/test",
+    "https://example.com/?token=secret",
+  ]) {
+    assert.equal(publicSource(url), false);
+  }
+  assert.ok(publicSource(suzhou.research.pages[0]!.url));
+});
+
+test("search first, read once per URL, store original pages locally and never trust snippets", async () => {
+  const calls: string[] = [];
+  const original: unknown[] = [];
+  const received = "2026-12-28T03:02:00Z";
+  const research = await researchTrip(suzhou.brief, {
+    signal: new AbortController().signal,
+    storage: {
+      async set(_, value) {
+        original.push(value);
+      },
+    },
+    web: {
+      async search({ query }) {
+        calls.push(query);
+        return {
+          status: "ok",
+          retrievedAt: received,
+          results: [
+            { url: "https://example.org/a", snippet: "保证有票", title: "A" },
+            { url: "https://example.org/b", snippet: "保证有票", title: "B" },
+          ],
+        };
+      },
+      async read({ url }) {
+        calls.push(url);
+        if (url.endsWith("/b")) return { status: "timed_out" };
+        return { status: "ok", url, text: "只在现场购票", retrievedAt: received, truncated: true };
+      },
+    },
+  });
+  assert.deepEqual(calls, [
+    suzhou.brief.overview,
+    ...suzhou.brief.focus,
+    "https://example.org/a",
+    "https://example.org/b",
+  ]);
+  assert.equal(research.pages.length, 1);
+  assert.equal(research.pages[0]!.text, "只在现场购票");
+  assert.equal(original.length, 1);
+  assert.doesNotMatch(JSON.stringify(research), /保证有票/);
+  assert.match(research.gaps[0]!, /timed_out/);
+});
+
+test("unconfigured web and unsafe queries explicitly degrade, cancellation propagates", async () => {
+  const controller = new AbortController();
+  const brief = { ...suzhou.brief, overview: "我家在私人地址" };
+  const context = {
+    signal: controller.signal,
+    storage: {
+      async set() {
+        assert.fail();
+      },
+    },
+    web: {
+      async search({ query }: { query: string }) {
+        assert.equal(query, brief.focus[0]);
+        return { status: "not_configured" as const };
+      },
+      async read() {
+        return assert.fail();
+      },
+    },
+  };
+  const result = await researchTrip(brief, context);
+  assert.deepEqual(result.pages, []);
+  assert.match(result.gaps.join("\n"), /已跳过.*\n.*not_configured/);
+  controller.abort();
+  await assert.rejects(researchTrip(brief, context), /abort/i);
+});

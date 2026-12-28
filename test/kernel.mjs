@@ -1,0 +1,163 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { resolve, join } from "node:path";
+import { tmpdir } from "node:os";
+import { promisify } from "node:util";
+
+const build = resolve(process.argv[2] ?? "dist");
+const root = await mkdtemp(join(tmpdir(), "trip-guide-"));
+const work = join(root, "work");
+const file = join(root, "notes.md");
+await mkdir(work);
+await writeFile(file, "想在杭州拍一段水边的倒影，不设日期。\n订单号 PRIVATE-123");
+const replies = [];
+const requests = [];
+const server = createServer(async (req, res) => {
+  let body = "";
+  for await (const chunk of req) body += chunk;
+  requests.push(body);
+  const reply = replies.shift();
+  res.writeHead(reply ? 200 : 400, { "content-type": "application/json" });
+  res.end(
+    JSON.stringify({
+      model: "offline",
+      status: "completed",
+      output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(reply) }] }],
+    }),
+  );
+});
+server.listen(0, "127.0.0.1");
+await once(server, "listening");
+
+async function cli(...args) {
+  const result = await promisify(execFile)(
+    "intloom",
+    [...args, "--json", "--data-dir", join(root, "data")],
+    {
+      env: { PATH: process.env.PATH, HOME: root, TMPDIR: root },
+      timeout: 45000,
+    },
+  ).catch((err) => {
+    if (err.code !== 3) throw new Error(err.stdout ?? err.message, { cause: err });
+    return err;
+  });
+  return JSON.parse(result.stdout);
+}
+
+try {
+  const run = (...args) => cli("run", build, "--work-dir", work, "--entry", ...args);
+  const sample = (await run("sample")).result.outcome;
+  assert.equal(sample.status.reason, "completed");
+  assert.equal(sample.files.length, 2);
+  assert.equal(requests.length, 0);
+  const json = await readFile(sample.files.find((f) => f.path.endsWith(".json")).path, "utf8");
+  assert.deepEqual(
+    JSON.parse(json).groups.map((group) => group.pool.length),
+    [2, 5, 2],
+  );
+  const next = (await run("sample")).result.outcome;
+  assert.notEqual(next.runId, sample.runId);
+  assert.equal(await readFile(next.files.find((f) => f.path.endsWith(".json")).path, "utf8"), json);
+
+  const provider = "openai_compatible";
+  await cli(
+    "provider",
+    "add",
+    provider,
+    "--id",
+    "local",
+    "--protocol",
+    "responses",
+    "--auth-method",
+    "none",
+    "--base-url",
+    "http://127.0.0.1:" + server.address().port + "/v1",
+    "--model",
+    "offline",
+  );
+  await cli("config", "model", "default", provider, "local", "offline");
+
+  const draft = {
+    title: "桥下的倒影",
+    intro: "沿岸找光",
+    preparation: [],
+    places: [],
+    activities: [
+      {
+        id: "photo",
+        name: "拍倒影",
+        why: "雨后看水纹",
+        how: "在岸边公共空间等船过",
+        notes: [{ label: "取景", body: "只拍水面" }],
+        facts: [],
+        risks: [],
+        check: "下雨就跳过",
+      },
+    ],
+    arrangements: [
+      { id: "walk", activityId: "photo", idea: "拍一张空镜", walkingMinutes: 5, transferMinutes: 0 },
+    ],
+    groups: [{ id: "west", title: "湖岸", advice: "任选", pool: ["walk"], selected: ["walk"] }],
+  };
+  for (const interactive of [true, false]) {
+    const orient = { summary: "想去水边", scenes: [], firstChoice: "湖岸", tradeoff: "人多" };
+    if (interactive) orient.question = "保留水边摄影吗？";
+    const brief = {
+      purpose: "拍水面",
+      flexible: "独自散步",
+      mode: "free",
+      dates: [],
+      fixed: [],
+      limits: [],
+      overview: "杭州展览",
+      focus: ["杭州西湖开放", "杭州运河公园开放"],
+    };
+    replies.push(orient, brief, {
+      primary: "在公开步道看倒影",
+      comparisons: [],
+      ...(interactive ? { question: "需要另付费坐船吗？" } : {}),
+    });
+    if (interactive) replies.push({ ...brief, flexible: "只走路，不乘船" });
+    if (interactive) replies.push({ ...draft, groups: [{ ...draft.groups[0], selected: ["broken"] }] });
+    replies.push(draft);
+
+    const start = await run("main", ...(interactive ? ["--file", file] : ["--prompt", "杭州水边随拍"]));
+    let result = start.result;
+    if (interactive) {
+      const { questions } = (await cli("state", start.runId, "--questions")).result.snapshot.state;
+      assert.equal(questions.length, 1);
+      await cli("answer", questions[0].questionId, "--text", "保留拍摄，不安排时间");
+      await cli("wait", start.runId);
+      const pending = (await cli("state", start.runId)).result.snapshot.state.questions;
+      assert.equal(pending.length, 1);
+      await cli("answer", pending[0].questionId, "--text", "只走路，不乘船");
+      result = (await cli("wait", start.runId)).result;
+    }
+    assert.equal(result.reason, "completed", JSON.stringify(result));
+    assert.equal(result.outcome.value.data.status, "saved");
+    assert.equal(result.outcome.files.length, 2);
+    const guide = JSON.parse(
+      await readFile(result.outcome.files.find((f) => f.path.endsWith(".json")).path, "utf8"),
+    );
+    assert.equal(guide.example, false);
+    assert.equal(guide.mode, "free");
+    assert.equal(guide.sources.length, 0);
+    assert.match(guide.gaps.join(" "), /not_configured/);
+    assert.equal(replies.length, 0);
+    console.log("Completed", start.runId, interactive ? "file, question and repair" : "prompt");
+  }
+  assert.equal(requests.length, 10);
+  assert.ok(requests[0].includes("想在杭州拍一段"));
+  assert.ok(requests[1].includes("保留拍摄"));
+  assert.ok(requests[4].includes("只走路，不乘船"));
+  assert.ok(requests[5].includes("首选重复或跨组"));
+  assert.ok(requests.every((body) => !body.includes("PRIVATE-123")));
+  console.log("Verified two sample Runs, two main Runs and ten scripted replies.");
+} finally {
+  server.close();
+  await cli("kernel", "stop");
+  await rm(root, { recursive: true, force: true });
+}
