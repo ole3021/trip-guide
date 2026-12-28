@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { outcome, outcomeSchema, type CodeContext, type FileApi } from "@intloom/loom-sdk";
 import { z } from "@intloom/loom-sdk/zod";
-import type { Review } from "./contract.ts";
+import type { Guide, Review } from "./contract.ts";
 import { checkGuide } from "./validate.ts";
 
 export const resultSchema = outcomeSchema(
@@ -12,16 +12,17 @@ export const resultSchema = outcomeSchema(
   }),
 );
 
-export function assemble(review: Review, example = false) {
+export function assemble(review: Review, example = false): Guide {
   const { brief, research, draft } = review;
   const refs = new Set(draft.activities.flatMap((a) => a.facts.map((f) => f.sourceId)));
   for (const p of draft.places) if (p.point) refs.add(p.point.sourceId);
   const data = {
-    schemaVersion: 1,
+    schemaVersion: 1 as const,
     example,
     mode: brief.mode,
     availability: "unknown" as const,
     ...draft,
+    groups: draft.groups.map((g) => ({ ...g, unordered: brief.mode === "free" || !!g.unordered })),
     activities: draft.activities.map((a) => ({
       ...a,
       facts: a.facts.map(({ quote, ...fact }) => fact),
@@ -31,6 +32,7 @@ export function assemble(review: Review, example = false) {
       return {
         ...a,
         retained: Boolean(req),
+        ...(!req?.reserved && req?.window ? { fixedWindow: req.window } : {}),
         ...(req?.reserved
           ? {
               booking: {
@@ -48,7 +50,6 @@ export function assemble(review: Review, example = false) {
   return { ...data, version };
 }
 
-export type Guide = ReturnType<typeof assemble>;
 const range = (time: { start: string; end: string }) => time.start + "–" + time.end;
 const kinds = { announced: "公告", standing: "常规规则", historical: "历史参考", background: "背景" };
 
@@ -62,7 +63,7 @@ export function renderGuide(guide: Guide) {
     "可以换、加、跳过，也可以把一天留空。删去安排不会取消预约，时间不会自动顺延。余票、座位、天气与临时调整请向现场或官方确认。",
     "",
   );
-  if (guide.preparation.length) lines.push("## 出发前", "");
+  if (guide.preparation.length || guide.gaps.length) lines.push("## 出发前", "");
   for (const n of guide.preparation) lines.push("- **" + n.label + "**　" + n.body);
   for (const gap of guide.gaps) lines.push("- 待核对 · " + gap);
   const arr = new Map(guide.arrangements.map((a) => [a.id, a]));
@@ -72,7 +73,7 @@ export function renderGuide(guide: Guide) {
     const choices = group.pool.filter((id) => !group.selected.includes(id));
     lines.push("", "## " + (group.date ? group.date + "　" : "") + group.title, "", group.advice, "");
     if (group.selected.length) {
-      const free = guide.mode === "free";
+      const free = group.unordered;
       lines.push(
         "**" +
           (free ? "自由挑选" : "首选") +
@@ -85,16 +86,24 @@ export function renderGuide(guide: Guide) {
       const a = arr.get(id)!;
       const info = act.get(a.activityId)!;
       const place = guide.places.find((p) => p.id === info.placeId);
-      lines.push("### " + (choices.includes(id) ? "备选 · " : "") + info.name, "");
+      lines.push(
+        "### " + (choices.includes(id) ? (a.alternative ? "备选 · " : "还可以去 · ") : "") + info.name,
+        "",
+      );
       const timing: string[] = [];
       if (a.suggested) timing.push("建议 " + range(a.suggested));
       if (a.session) timing.push("公告场次 " + range(a.session));
+      if (a.fixedWindow) timing.push("保留时段 " + range(a.fixedWindow));
       if (a.booking)
         timing.push(
           (a.booking.basis === "user" ? "自行确认的预约" : "模拟预约") +
             (a.booking.window ? " " + range(a.booking.window) : ""),
         );
-      if (place) timing.push(place.name + " · " + place.location);
+      timing.push("约 " + a.durationMinutes + " 分钟");
+      if (place)
+        timing.push(
+          place.name + " · " + place.location + (place.point ? " [^" + place.point.sourceId + "]" : ""),
+        );
       if (timing.length) lines.push(timing.join("　｜　"), "");
       if (a.alternative)
         lines.push(
@@ -108,12 +117,12 @@ export function renderGuide(guide: Guide) {
         );
       lines.push(a.idea, "", info.why + " " + info.how, "");
       if (a.returnReason) lines.push("- **再来一次的理由**　" + a.returnReason);
-      if (a.transferMinutes || a.walkingMinutes)
+      if ((!group.unordered && a.transferMinutes) || a.walkingMinutes)
         lines.push(
-          "- **留量**　" +
+          "- **时间参考**　" +
             [
-              a.transferMinutes ? "转场预留 " + a.transferMinutes + " 分钟" : "",
-              a.walkingMinutes ? "预计步行 " + a.walkingMinutes + " 分钟" : "",
+              !group.unordered && a.transferMinutes ? "转场预留 " + a.transferMinutes + " 分钟" : "",
+              a.walkingMinutes ? "步行合计约 " + a.walkingMinutes + " 分钟（含游玩）" : "",
             ]
               .filter(Boolean)
               .join("，"),
@@ -142,18 +151,21 @@ export function renderGuide(guide: Guide) {
   return lines.join("\n").trimEnd() + "\n";
 }
 
+export function needsRevision(issues: string[]) {
+  return outcome({
+    summary: "有些安排还无法核实，未写入指南。请更正以下信息后重试。",
+    items: issues.map((text) => ({ label: "待修订", text })),
+    data: { status: "needs_revision" as const, issues },
+  });
+}
+
 export async function deliver(
   review: Review,
   context: Pick<CodeContext, "runId" | "signal"> & { fs: Pick<FileApi, "stat" | "write" | "read"> },
   example = false,
 ) {
   const issues = checkGuide(review);
-  if (issues.length)
-    return outcome({
-      summary: "原推荐还有冲突，未写入指南。请核实下列事项后重试。",
-      items: issues.map((text) => ({ label: "待修订", text })),
-      data: { status: "needs_revision" as const, issues },
-    });
+  if (issues.length) return needsRevision(issues);
   const guide = assemble(review, example);
   const root = "trip-guide-" + context.runId + "/";
   const files = [

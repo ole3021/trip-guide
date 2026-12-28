@@ -2,9 +2,11 @@
 
 Turn a travel idea or an existing itinerary into a guide you can keep on your device. Each activity explains why to go, what to do when you arrive and which details still need checking. You can choose a different activity or leave a day empty.
 
+[Read the three-day Suzhou example in Chinese](examples/suzhou.md) · [Build and verify Trip Guide 0.1.0](DEVELOPMENT.md)
+
 ## Try the offline example
 
-With Intloom 0.9.0 and a local build, choose **Explore Suzhou offline**. In these commands, `./dist` is the path to the Loom Build. Use an existing working directory.
+With Intloom 0.9.0 and a local build, choose **Explore Suzhou offline**. In these commands, `./dist` is the path to the Loom Build. Use an existing working directory. When the CLI is installed locally, use `./node_modules/.bin/intloom` in place of `intloom`.
 
 ```sh
 intloom run ./dist --entry sample --work-dir .
@@ -22,7 +24,9 @@ intloom run ./dist --entry main --work-dir . --file ./plans.md
 intloom run ./dist --entry main --work-dir . --file ./ideas.txt --prompt '保留已订项目，补几个下雨时的备选。'
 ```
 
-Use plain text or UTF-8 Markdown. Give a departure area only if it matters. Include dates and fixed entry windows when you know them. An undated guide can be organized by area or as an unordered list. Headings, reminders and the example are in Chinese.
+Use UTF-8 files ending in `.txt`, `.md` or `.markdown`. Keep the prompt and notes together within 48,000 characters. Give a departure area only if it matters. Include dates and fixed entry windows when you know them. Ask for a timed plan or an unordered checklist for a day. Without dates you can group activities by area and leave the order open. Headings, reminders and the example are in Chinese.
+
+The built-in web service uses Tavily when the Kernel starts with `TAVILY_API_KEY`. If it is running already, check `intloom runs --active` and restart the Kernel when idle. Keep the key in the startup environment and out of prompts, files and `--env`. Web access is optional.
 
 Leave out identities, booking numbers, credentials, private links and home addresses. The model receives the planning material, including file contents after basic filtering, and excerpts from public pages. The web provider receives search terms and page URLs. The local Run retains its history and source material. Automatic filtering cannot recognize every sensitive detail. Review both files before sharing.
 
@@ -35,4 +39,4 @@ A successful Run saves two files in `trip-guide-<run-id>/` under the working dir
 
 If public web access is unavailable, expect explicit gaps. A page can establish a published rule or event. Check live availability, weather and closures directly with the venue. Timing and walking estimates are approximate. Trip Guide does not publish files, make or cancel bookings, track visits or adjust the schedule while you travel.
 
-If checks still fail after revision, the result lists outstanding issues and withholds the guide. A failed write can leave a readable Markdown file. Repeating a Run creates a separate directory. Resuming an interrupted delivery preserves existing files and stops if their contents have changed.
+Check the outcome and both file paths. If checks still fail after revision, the result lists outstanding issues and withholds the guide. A failed write can leave a readable Markdown file. Repeating a Run creates a separate directory. Resuming an interrupted delivery preserves existing files and stops if their contents have changed.

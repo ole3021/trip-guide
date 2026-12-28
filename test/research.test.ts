@@ -98,7 +98,48 @@ test("unconfigured web and unsafe queries explicitly degrade, cancellation propa
   };
   const result = await researchTrip(brief, context);
   assert.deepEqual(result.pages, []);
-  assert.match(result.gaps.join("\n"), /已跳过.*\n.*not_configured/);
+  assert.match(result.gaps.join("\n"), /已跳过.*\n.*未配置网页检索/);
   controller.abort();
   await assert.rejects(researchTrip(brief, context), /abort/i);
+});
+
+test("the second pass follows the chosen alternative, keeps source IDs and skips repeated pages", async () => {
+  const calls: string[] = [];
+  const saved: string[] = [];
+  const retrievedAt = "2026-12-28T03:10:00Z";
+  const input = { overview: "苏州当季", focus: ["雨天看展", "独立茶馆"] };
+  const host = {
+    signal: new AbortController().signal,
+    storage: {
+      async set(key: string) {
+        saved.push(key);
+      },
+    },
+    web: {
+      async search({ query }: { query: string }) {
+        calls.push(query);
+        const paths = query === input.overview ? ["a"] : query === "雨天看展" ? ["a", "b"] : ["c"];
+        return {
+          status: "ok" as const,
+          retrievedAt,
+          results: paths.map((path) => ({
+            url: "https://example.org/" + path,
+            title: path,
+            snippet: "不使用的摘要",
+          })),
+        };
+      },
+      async read({ url }: { url: string }) {
+        calls.push(url.split("/").pop()!);
+        return { status: "ok" as const, url, retrievedAt, text: "仅以场馆公告为准", truncated: false };
+      },
+    },
+  };
+  const initial = await researchTrip({ ...input, focus: [] }, host);
+  const deep = await researchTrip(input, host, initial);
+  assert.deepEqual(calls, ["苏州当季", "a", "雨天看展", "独立茶馆", "b", "c"]);
+  assert.deepEqual(saved, ["source-s1", "source-s2", "source-s3"]);
+  assert.equal(initial.pages.length, 1);
+  assert.equal(deep.pages.length, 3);
+  assert.equal(deep.pages[0]?.url, initial.pages[0]?.url);
 });

@@ -79,7 +79,14 @@ for (const [name, edit, pattern] of [
   ["secret reference", (r) => (r.research.pages[0]!.url = "https://example.org/?token=secret"), /网址/],
   [
     "unverified coordinates",
-    (r) => (r.draft.places[0]!.point = { lat: 31, lon: 120, precision: "entrance", sourceId: "show" }),
+    (r) =>
+      (r.draft.places[0]!.point = {
+        system: "WGS84",
+        lat: 31,
+        lon: 120,
+        precision: "entrance",
+        sourceId: "show",
+      }),
     /坐标/,
   ],
 ] satisfies [string, (r: Review) => void, RegExp][]) {
@@ -113,6 +120,7 @@ for (const mode of ["free", "area"] as const) {
         delete a.session;
         delete a.fixedId;
       }
+      for (const p of draft.places) delete p.point;
       for (const a of draft.activities) a.facts = [];
       delete draft.activities[0]!.placeId;
     });
@@ -160,4 +168,11 @@ test("interrupted delivery preserves local Markdown, resume completes JSON and n
   files.set("trip-guide-run-x/guide.md", "my edits");
   await assert.rejects(deliver(suzhou, ctx, true), /保留/);
   assert.equal(files.get("trip-guide-run-x/guide.md"), "my edits");
+});
+
+test("a booking at 19:00 cannot confirm morning entry at 09:00", () => {
+  const copy = structuredClone(suzhou);
+  const booked = copy.brief.fixed[0]!;
+  booked.evidence = "已约苏博本馆 19:00–20:00";
+  assert.match(checkCommitments(copy.brief, [booked.evidence]).join(" "), /预约时段/);
 });

@@ -1,6 +1,6 @@
 import { ask, code, loomInputSchema, workflow } from "@intloom/loom-sdk";
-import type { Brief, Review } from "./src/contract.ts";
-import { deliver, resultSchema } from "./src/deliver.ts";
+import type { Brief, Review, Research } from "./src/contract.ts";
+import { deliver, needsRevision, resultSchema } from "./src/deliver.ts";
 import { compose, orient, propose, scope } from "./src/planning.ts";
 import { clean, readRequest, researchTrip } from "./src/research.ts";
 import { checkCommitments, checkGuide } from "./src/validate.ts";
@@ -13,12 +13,20 @@ const load = code({
 
 const confirm = code({
   fn(input: { brief: Brief; statements: string[] }) {
-    const issues = checkCommitments(input.brief, input.statements);
-    if (issues.length) throw new Error(issues.join("；"));
-    return input.brief;
+    return checkCommitments(input.brief, input.statements);
   },
 });
 
+const discover = code({
+  fn(brief: Brief, context) {
+    return researchTrip({ overview: brief.overview, focus: [] }, context);
+  },
+});
+const research = code({
+  fn(input: { brief: Brief; initial: Research }, context) {
+    return researchTrip(input.brief, context, input.initial);
+  },
+});
 const review = code({ fn: (input: Review) => checkGuide(input) });
 const save = code({ fn: (input: Review, context) => deliver(input, context) });
 
@@ -26,7 +34,10 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
   .step("load", load)
   .step("orient", orient, {
     input: (data) => JSON.stringify(data),
-    route: { select: (v) => (v.question ? "ask" : "ready"), cases: { ask: "clarify", ready: "scope" } },
+    route: {
+      select: (v) => (v.question ? "ask" : "ready"),
+      cases: { ask: "clarify", ready: "interpret" },
+    },
   })
   .step(
     "clarify",
@@ -42,20 +53,42 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
     }),
     { output: (answer) => clean(answer.value) },
   )
-  .step("scope", scope, {
+  .step("interpret", scope, {
     input: (_, { steps }) =>
       JSON.stringify({ ...steps.load, orientation: steps.orient, answer: steps.clarify }),
   })
-  .step("checkScope", confirm, {
+  .step("checkIntent", confirm, {
     input: (brief, { steps }) => ({
       brief,
       statements: [steps.load!.prompt, ...steps.load!.notes, steps.clarify ?? ""],
     }),
+    route: {
+      select: (issues) => (issues.length ? "fix" : "ok"),
+      cases: { fix: "correctIntent", ok: "scope" },
+    },
   })
-  .step("research", code({ fn: researchTrip }))
+  .step("correctIntent", scope, {
+    input: (issues, { steps }) =>
+      JSON.stringify({ ...steps.load, answer: steps.clarify, previous: steps.interpret, issues }),
+  })
+  .step("checkCorrection", confirm, {
+    input: (brief, { steps }) => ({
+      brief,
+      statements: [steps.load!.prompt, ...steps.load!.notes, steps.clarify ?? ""],
+    }),
+    route: {
+      select: (issues) => (issues.length ? "stop" : "ok"),
+      cases: { stop: "unconfirmed", ok: "scope" },
+    },
+  })
+  .map("scope", (_, { steps }) => steps.correctIntent ?? steps.interpret!)
+  .step("discover", discover)
   .step("propose", propose, {
     input: (research, { steps }) => JSON.stringify({ brief: steps.scope, research }),
-    route: { select: (v) => (v.question ? "ask" : "ready"), cases: { ask: "decide", ready: "compose" } },
+    route: {
+      select: (v) => (v.question ? "ask" : "ready"),
+      cases: { ask: "decide", ready: "research" },
+    },
   })
   .step(
     "decide",
@@ -80,6 +113,16 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
     input: (brief, { steps }) => ({
       brief,
       statements: [steps.load!.prompt, ...steps.load!.notes, steps.clarify ?? "", steps.decide!],
+    }),
+    route: {
+      select: (issues) => (issues.length ? "stop" : "ok"),
+      cases: { stop: "unconfirmed", ok: "research" },
+    },
+  })
+  .step("research", research, {
+    input: (_, { steps }) => ({
+      brief: steps.revise ?? { ...steps.scope!, focus: steps.propose!.focus ?? steps.scope!.focus },
+      initial: steps.discover!,
     }),
   })
   .step("compose", compose, {
@@ -115,5 +158,7 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
       research: steps.research!,
       draft: steps.repair ?? steps.compose!,
     }),
+    route: "[END_WORKFLOW]",
   })
+  .map("unconfirmed", (issues) => needsRevision([...issues]))
   .build();

@@ -98,11 +98,19 @@ try {
       },
     ],
     arrangements: [
-      { id: "walk", activityId: "photo", idea: "拍一张空镜", walkingMinutes: 5, transferMinutes: 0 },
+      {
+        id: "walk",
+        activityId: "photo",
+        idea: "拍一张空镜",
+        durationMinutes: 30,
+        walkingMinutes: 5,
+        transferMinutes: 0,
+      },
     ],
     groups: [{ id: "west", title: "湖岸", advice: "任选", pool: ["walk"], selected: ["walk"] }],
   };
-  for (const interactive of [true, false]) {
+  for (const scenario of ["file", "prompt", "rejected", "booking"]) {
+    const interactive = scenario === "file";
     const orient = { summary: "想去水边", scenes: [], firstChoice: "湖岸", tradeoff: "人多" };
     if (interactive) orient.question = "保留水边摄影吗？";
     const brief = {
@@ -115,20 +123,38 @@ try {
       overview: "杭州展览",
       focus: ["杭州西湖开放", "杭州运河公园开放"],
     };
-    replies.push(orient, brief, {
+    const invented = {
+      ...brief,
+      fixed: [{ id: "tickets", name: "游船", reserved: true, evidence: "游船已订" }],
+    };
+    if (scenario === "booking") {
+      replies.push(orient, invented, invented);
+      const rejected = await run("main", "--prompt", "想去杭州水边走走，考虑游船");
+      assert.equal(rejected.result.outcome.value.data.status, "needs_revision");
+      assert.match(rejected.result.outcome.value.data.issues.join(" "), /原输入/);
+      assert.deepEqual(rejected.result.outcome.files, []);
+      continue;
+    }
+    replies.push(orient);
+    if (scenario === "prompt") replies.push(invented);
+    replies.push(brief, {
       primary: "在公开步道看倒影",
       comparisons: [],
       ...(interactive ? { question: "需要另付费坐船吗？" } : {}),
     });
     if (interactive) replies.push({ ...brief, flexible: "只走路，不乘船" });
     if (interactive) replies.push({ ...draft, groups: [{ ...draft.groups[0], selected: ["broken"] }] });
-    replies.push(draft);
+    if (scenario === "rejected") {
+      const invalid = { ...draft, title: "保证有票" };
+      replies.push(invalid, invalid);
+    } else replies.push(draft);
 
     const start = await run("main", ...(interactive ? ["--file", file] : ["--prompt", "杭州水边随拍"]));
     let result = start.result;
     if (interactive) {
       const { questions } = (await cli("state", start.runId, "--questions")).result.snapshot.state;
       assert.equal(questions.length, 1);
+      await cli("kernel", "stop");
       await cli("answer", questions[0].questionId, "--text", "保留拍摄，不安排时间");
       await cli("wait", start.runId);
       const pending = (await cli("state", start.runId)).result.snapshot.state.questions;
@@ -137,6 +163,13 @@ try {
       result = (await cli("wait", start.runId)).result;
     }
     assert.equal(result.reason, "completed", JSON.stringify(result));
+    if (scenario === "rejected") {
+      assert.equal(result.outcome.value.data.status, "needs_revision");
+      assert.deepEqual(result.outcome.files, []);
+      assert.match(result.outcome.value.data.issues.join(" "), /余票/);
+      assert.equal(replies.length, 0);
+      continue;
+    }
     assert.equal(result.outcome.value.data.status, "saved");
     assert.equal(result.outcome.files.length, 2);
     const guide = JSON.parse(
@@ -145,17 +178,17 @@ try {
     assert.equal(guide.example, false);
     assert.equal(guide.mode, "free");
     assert.equal(guide.sources.length, 0);
-    assert.match(guide.gaps.join(" "), /not_configured/);
+    assert.match(guide.gaps.join(" "), /未配置网页检索/);
     assert.equal(replies.length, 0);
     console.log("Completed", start.runId, interactive ? "file, question and repair" : "prompt");
   }
-  assert.equal(requests.length, 10);
+  assert.equal(requests.length, 19);
   assert.ok(requests[0].includes("想在杭州拍一段"));
   assert.ok(requests[1].includes("保留拍摄"));
   assert.ok(requests[4].includes("只走路，不乘船"));
   assert.ok(requests[5].includes("首选重复或跨组"));
   assert.ok(requests.every((body) => !body.includes("PRIVATE-123")));
-  console.log("Verified two sample Runs, two main Runs and ten scripted replies.");
+  console.log("Verified two sample Runs, four main Runs and nineteen scripted replies.");
 } finally {
   server.close();
   await cli("kernel", "stop");

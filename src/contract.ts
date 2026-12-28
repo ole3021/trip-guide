@@ -49,6 +49,7 @@ const place = z.strictObject({
   location: text,
   point: z
     .strictObject({
+      system: z.enum(["WGS84", "GCJ02", "BD09"]),
       precision: z.enum(["entrance", "area"]),
       lat: z.number().min(-90).max(90),
       lon: z.number().min(-180).max(180),
@@ -82,6 +83,7 @@ const arrangement = z.strictObject({
     })
     .optional(),
   fixedId: id.optional(),
+  durationMinutes: minutes.min(1),
   walkingMinutes: minutes,
   transferMinutes: minutes,
   returnReason: text.min(8).optional(),
@@ -99,6 +101,7 @@ const group = z.strictObject({
   title: text,
   date: date.optional(),
   advice: text,
+  unordered: z.boolean().optional(),
   pool: z.array(id).min(1),
   selected: z.array(id),
 });
@@ -119,5 +122,37 @@ export type Page = {
   truncated: boolean;
   text: string;
 };
-export type Research = { pages: Page[]; gaps: string[] };
+export type Research = { pages: Page[]; gaps: string[]; unavailable?: boolean };
 export type Review = { brief: Brief; research: Research; draft: Draft };
+
+// The reader receives references and display facts, never research text or the user's evidence.
+export const guideSchema = draftSchema.extend({
+  schemaVersion: z.literal(1),
+  version: z.string().regex(/^[a-f0-9]{64}$/),
+  mode,
+  example: z.boolean(),
+  availability: z.literal("unknown"),
+  groups: z.array(group.extend({ unordered: z.boolean() })).min(1),
+  activities: z.array(activity.extend({ facts: z.array(proof.omit({ quote: true })) })).min(1),
+  arrangements: z
+    .array(
+      arrangement.omit({ fixedId: true }).extend({
+        retained: z.boolean(),
+        fixedWindow: window.optional(),
+        booking: z
+          .strictObject({ basis: z.enum(["user", "simulated"]), window: window.optional() })
+          .optional(),
+      }),
+    )
+    .min(1),
+  sources: z.array(
+    z.strictObject({
+      id,
+      url: z.httpUrl(),
+      retrievedAt: z.iso.datetime({ offset: true }),
+      truncated: z.boolean(),
+    }),
+  ),
+  gaps: z.array(text),
+});
+export type Guide = z.infer<typeof guideSchema>;

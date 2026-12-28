@@ -3,11 +3,30 @@ import { publicSource, safeText } from "./research.ts";
 
 const normal = (s: string) => s.replace(/\s+/gu, "");
 const minutes = (s: string) => Number(s.slice(0, 2)) * 60 + Number(s.slice(3));
-const compactDate = (s: string) =>
-  s
-    .replace(/年|月|\//g, "-")
-    .replace(/日/g, "")
-    .replace(/-0(\d)/g, "-$1");
+// Compare complete dates. A June 1 visit cannot use a June 10 announcement.
+function hasSession(
+  quote: string,
+  session: NonNullable<Review["draft"]["arrangements"][number]["session"]>,
+) {
+  const { first, last, start, end } = session;
+  const normalized = normal(quote)
+    .replaceAll("：", ":")
+    .replace(/(\d{4})[年/.-](\d{1,2})[月/.-](\d{1,2})日?/g, (_, year, month, day) =>
+      [year, month.padStart(2, "0"), day.padStart(2, "0")].join("-"),
+    )
+    .replace(
+      /(\d{1,2})月(\d{1,2})日/g,
+      (_, month, day) => month.padStart(2, "0") + "-" + day.padStart(2, "0"),
+    )
+    .replace(/(?<!\d)(\d):/g, "0$1:");
+  const at = normalized.indexOf(first);
+  if (at < 0 || !normalized.includes(start) || !normalized.includes(end)) return false;
+  if (first === last) return true;
+  const rest = normalized.slice(at + first.length).replace(/^(至|到|–|—|~|～|-)/, "");
+  return (
+    rest.startsWith(last) || (first.slice(0, 4) === last.slice(0, 4) && rest.startsWith(last.slice(5)))
+  );
+}
 
 export function checkCommitments(brief: Brief, statements: string[]) {
   const issues: string[] = [];
@@ -33,7 +52,10 @@ export function checkCommitments(brief: Brief, statements: string[]) {
       fixed.reserved &&
       fixed.window &&
       ![fixed.window.start, fixed.window.end].every((t) =>
-        fixed.evidence.replace(/：/g, ":").includes(t.replace(/^0/, "")),
+        fixed.evidence
+          .replace(/：/g, ":")
+          .replace(/(?<!\d)(\d):/g, "0$1:")
+          .includes(t),
       )
     ) {
       issues.push(fixed.id + " 预约时段缺少用户依据，只能建议游玩时间");
@@ -41,7 +63,7 @@ export function checkCommitments(brief: Brief, statements: string[]) {
     if (fixed.window && fixed.window.start >= fixed.window.end) issues.push(fixed.id + " 时段无效");
     if (fixed.date && !brief.dates.includes(fixed.date)) issues.push(fixed.id + " 日期超出旅行范围");
   }
-  return issues;
+  return [...new Set(issues)];
 }
 
 export function checkGuide({ brief, research, draft }: Review) {
@@ -99,12 +121,22 @@ export function checkGuide({ brief, research, draft }: Review) {
       }
       const numbers = fact.claim.match(/\d+/g) ?? [];
       if (numbers.some((n) => !page?.text.includes(n))) issues.push(activity.id + " 声称的数字未见原文");
-      if (fact.kind === "announced" && !brief.dates.some((d) => fact.quote.includes(d.slice(0, 4)))) {
+      if (
+        fact.kind === "announced" &&
+        !activity.facts.some(
+          (f) =>
+            f.kind === "announced" &&
+            f.sourceId === fact.sourceId &&
+            brief.dates.some((d) => f.quote.includes(d.slice(0, 4))),
+        )
+      ) {
         issues.push(activity.id + " 公告缺少目标年份，往年活动只能作背景");
       }
     }
   }
 
+  if (!draft.groups.some((group) => group.selected.length))
+    issues.push("须先给出一套首选，读者之后可自行留空");
   const used = new Set<string>();
   const kept = new Set<string>();
   const visited = new Set<string>();
@@ -112,6 +144,7 @@ export function checkGuide({ brief, research, draft }: Review) {
   for (const [i, group] of draft.groups.entries()) {
     if (group.date !== brief.dates[i]) issues.push(group.id + " 日期与意图不符");
     const limits = brief.limits.find((limit) => limit.date === group.date);
+    const free = brief.mode === "free" || !!group.unordered;
     const selected = new Set(group.selected);
     if (
       selected.size !== group.selected.length ||
@@ -144,22 +177,14 @@ export function checkGuide({ brief, research, draft }: Review) {
       if (!dated && (a.suggested || a.session || req?.window))
         issues.push(id + " 无日期清单不应编造时段");
       if (a.suggested && a.suggested.start >= a.suggested.end) issues.push(id + " 建议时段无效");
+      if (free && a.suggested) issues.push(id + " 自由清单不应强排建议时段");
+      if (a.suggested && minutes(a.suggested.end) - minutes(a.suggested.start) < a.durationMinutes)
+        issues.push(id + " 建议时长不够完成体验");
       if (a.session) {
         const s = a.session;
-        const first = compactDate(s.first);
-        const last = compactDate(s.last);
-        const proof = activity?.facts.some((f) => {
-          const quote = compactDate(normal(f.quote));
-          return (
-            f.sourceId === s.sourceId &&
-            f.kind === "announced" &&
-            quote.includes(first) &&
-            (quote.includes(last) ||
-              (first.slice(0, 4) === last.slice(0, 4) && quote.includes(last.slice(5)))) &&
-            quote.includes(s.start) &&
-            quote.includes(s.end)
-          );
-        });
+        const proof = activity?.facts.some(
+          (f) => f.sourceId === s.sourceId && f.kind === "announced" && hasSession(f.quote, s),
+        );
         if (!proof || !group.date || group.date < s.first || group.date > s.last || s.start >= s.end) {
           issues.push(id + " 场次未获该活动公告或日期支持");
         }
@@ -186,10 +211,15 @@ export function checkGuide({ brief, research, draft }: Review) {
 
     let end = limits?.available ? minutes(limits.available.start) : 0;
     let walking = 0;
-    let unscheduled = false;
+
     for (const [position, id] of group.selected.entries()) {
       const a = arrangements.get(id);
-      if (!a || brief.mode === "free") continue;
+      if (!a) continue;
+      if (free) {
+        if (limits?.maxWalkingMinutes !== undefined && a.walkingMinutes > limits.maxWalkingMinutes)
+          issues.push(id + " 单项步行负担超限");
+        continue;
+      }
       const activity = activities.get(a.activityId);
       const area = activity?.placeId && places.get(activity.placeId)?.area;
       if (area) {
@@ -201,17 +231,21 @@ export function checkGuide({ brief, research, draft }: Review) {
         lastArea = area;
       }
       walking += a.walkingMinutes;
-      const slot = a.suggested ?? a.session ?? (a.fixedId ? fixed.get(a.fixedId)?.window : undefined);
+      const admission = a.fixedId ? fixed.get(a.fixedId)?.window : undefined;
+      const slot = a.suggested ?? a.session;
       end += a.transferMinutes;
       if (slot) {
-        if (unscheduled) issues.push(id + " 前序活动缺少时段，无法检查是否赶得上");
         if (minutes(slot.start) < end) issues.push(id + " 时间冲突或交通余量不足");
         end = minutes(slot.end);
       } else {
-        unscheduled = true;
-        if (limits?.available) issues.push(id + " 有时间限制，请提供建议时段");
+        if (admission) {
+          end = Math.max(end, minutes(admission.start));
+          if (end >= minutes(admission.end)) issues.push(id + " 无法在保留时段内入场");
+        }
+        end += a.durationMinutes;
       }
-      if (limits?.available && end > minutes(limits.available.end)) issues.push(id + " 超出可用时间");
+      if (end > (limits?.available ? minutes(limits.available.end) : 1440))
+        issues.push(id + " 超出可用时间");
     }
     if (limits?.maxWalkingMinutes !== undefined && walking > limits.maxWalkingMinutes)
       issues.push(group.id + " 步行负担超限");
@@ -236,5 +270,5 @@ export function checkGuide({ brief, research, draft }: Review) {
   ) {
     issues.push("不可声称有余票或座位");
   }
-  return issues;
+  return [...new Set(issues)];
 }

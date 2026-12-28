@@ -2,11 +2,12 @@ import type { CodeContext, FileApi, LoomInput, StorageApi } from "@intloom/loom-
 import type { Brief, Research } from "./contract.ts";
 
 const privateData =
-  /(?:订单(?:号|编号)?|证件号码?|护照号|家庭地址|家庭住址|私人地址|住址|房间号|收件人|预订编号|预约(?:编号|码|号)|订单凭证|身份证号|取票码|付款码|密钥|密码|酒店房号|居住地址|订单ID|验证码|家住|我家在|住在|小区.{0,12}[幢栋室]|\d+栋\d+室|(?:booking|order|confirmation) (?:id|ref|number|#)|home address|password|authorization|bearer |api[_ -]?key|access[_-]?token|sk-[\w-]{8,}|[\w.+-]+@[\w.-]+\.\w+|1[3-9]\d[ -]?\d{4}[ -]?\d{4}|\d{15,}|\+\d[\d -]{8,})/iu;
+  /(?:订单(?:号|编号)?|证件号码?|护照号|家庭地址|家庭住址|私人地址|住址|房间号|收件人|预订编号|预约(?:编号|码|号)|订单凭证|身份证号|取票码|付款码|密钥|密码|酒店房号|居住地址|订单ID|验证码|家住|我家在|住在.{0,30}(?:室|号楼|单元)|小区.{0,12}[幢栋室]|\d+栋\d+室|(?:booking|order|confirmation) (?:id|ref|number|#)|home address|password|authorization|bearer |api[_ -]?key|access[_-]?token|sk-[\w-]{8,}|[\w.+-]+@[\w.-]+\.\w+|1[3-9]\d[ -]?\d{4}[ -]?\d{4}|\d{15,}|\+\d[\d -]{8,})/iu;
 
 export function safeText(value: string) {
   return (
     !privateData.test(value) &&
+    !/已隐藏私人信息|链接已隐藏/.test(value) &&
     !/(?:https?:\/\/|www\.|<\/?[a-z]|\]\s*\(|file:|data:|javascript:)/iu.test(value)
   );
 }
@@ -32,6 +33,8 @@ export async function readRequest(input: LoomInput, fs: Pick<FileApi, "read">) {
   }
 
   const request = { prompt: clean(input.prompt ?? ""), notes: notes.map(clean).filter(Boolean) };
+  if (request.prompt.length + request.notes.join("").length > 48000)
+    throw new Error("请保留会改变旅行选择的内容，将需求和附件合计缩短到 48000 字符以内。");
   if (!request.prompt && !request.notes.length)
     throw new Error("请描述旅行想法或提供有内容的攻略文件。");
   return request;
@@ -57,22 +60,35 @@ export function publicSource(url: string) {
 }
 
 export async function researchTrip(
-  brief: Brief,
+  brief: Pick<Brief, "overview" | "focus">,
   context: Pick<CodeContext, "web" | "signal"> & { storage: Pick<StorageApi, "set"> },
+  previous?: Research,
 ): Promise<Research> {
-  const pages: Research["pages"] = [];
-  const gaps = new Set<string>();
+  const pages = [...(previous?.pages ?? [])];
+  const gaps = new Set(previous?.gaps);
+  const exploring = !previous && brief.focus.length === 0;
+  if (previous?.unavailable) return previous;
+  let unavailable = false;
   const topics: string[][] = [];
-  for (const query of new Set([brief.overview, ...brief.focus])) {
+  for (const query of new Set(previous ? brief.focus : [brief.overview, ...brief.focus])) {
     context.signal.throwIfAborted();
-    if (!safeText(query)) {
+    if (!safeText(query) || /[\/<>@]/.test(query)) {
       gaps.add("检索词含链接或疑似个人资料，已跳过");
       continue;
     }
     const hits = await context.web.search({ query, limit: 5 });
     if (hits.status !== "ok") {
-      gaps.add("检索未完成 · " + hits.status);
-      if (["not_configured", "budget_exhausted", "quota_exceeded"].includes(hits.status)) break;
+      gaps.add(
+        hits.status === "not_configured"
+          ? "未配置网页检索，仅提供游玩建议。"
+          : "检索未完成 · " + hits.status,
+      );
+      if (
+        ["not_configured", "budget_exhausted", "quota_exceeded", "rate_limited"].includes(hits.status)
+      ) {
+        unavailable = true;
+        break;
+      }
       continue;
     }
     const urls = hits.results.map((hit) => hit.url).filter(publicSource);
@@ -80,13 +96,13 @@ export async function researchTrip(
     if (!urls.length) gaps.add("部分主题没有可公开引用的页面");
     topics.push(urls);
   }
-  const seen = new Set<string>();
+  const seen = new Set(pages.map((page) => page.url));
   // One page per topic before spending the remaining requests on additional sources.
   for (let pass = 0; pass < 2; pass++) {
     for (const urls of topics) {
       context.signal.throwIfAborted();
       const url = urls.find((candidate) => !seen.has(candidate));
-      if (!url || seen.size >= 12) continue;
+      if (!url || seen.size >= (previous ? 10 : 12)) continue;
       seen.add(url);
       const page = await context.web.read({ url, maxChars: 5500 });
       if (page.status !== "ok") {
@@ -108,6 +124,7 @@ export async function researchTrip(
       });
     }
   }
-  if (!pages.length) gaps.add("没有可核对的原文，开放、费用、场次和预约规则均待确认");
-  return { pages, gaps: [...gaps] };
+  if (!pages.length && (!exploring || unavailable))
+    gaps.add("没有可核对的原文，开放、费用、场次和预约规则均待确认");
+  return { pages, gaps: [...gaps], unavailable };
 }

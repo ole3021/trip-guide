@@ -1,0 +1,48 @@
+name: Check Trip Guide
+on: [pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: guide
+          persist-credentials: false
+      # Build the exact 0.9.0 toolchain containing Intloom's read-only web API.
+      - uses: actions/checkout@v7
+        with:
+          repository: ole3021/intloom
+          ref: 692f4aefaab77b32698954a06da404061b5299e2
+          fetch-depth: 0
+          persist-credentials: false
+          path: framework
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: framework/.node-version
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: framework/package.json
+      - name: Prepare Intloom archives
+        working-directory: framework
+        run: |
+          bun install --frozen-lockfile
+          INTLOOM_ARCHIVES_DIR="$RUNNER_TEMP/archives" bun run release:prepare --allow-pending --pack-only
+      - name: Verify the package and run both entries
+        working-directory: guide
+        run: |
+          npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP"/archives/intloom-{cli,compiler,kernel,loom-sdk}-0.9.0.tgz
+          bun run check
+      - name: Run the packed Loom outside its source tree
+        working-directory: guide
+        run: |
+          consumer=$(mktemp -d)
+          npm pack ./dist --ignore-scripts --pack-destination "$consumer"
+          cd "$consumer"
+          echo '{"private":true}' > package.json
+          npm install --ignore-scripts --no-save --no-audit --no-fund "$RUNNER_TEMP"/archives/intloom-{cli,compiler,kernel,loom-sdk}-0.9.0.tgz ./ole3021-trip-guide-0.1.0.tgz
+          PATH="$consumer/node_modules/.bin:$PATH" node "$GITHUB_WORKSPACE/guide/test/kernel.mjs" "$consumer/node_modules/@ole3021/trip-guide"

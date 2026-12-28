@@ -3,28 +3,63 @@ import type { Draft, Review } from "./contract.ts";
 const sources = [
   {
     id: "show",
+    retrievedAt: "2026-12-28T03:12:19.065Z",
     url: "https://visitsz.wglj.suzhou.com.cn/festival-detail.aspx?id=2026052816295301",
     text: "2026年6月1日-6月15日13:30-15:30\n普通票10，状元桌20\n现场购票",
   },
   {
     id: "museum",
+    retrievedAt: "2026-12-28T03:12:19.206Z",
     url: "https://www.szmuseum.com/News/Index/OpenGuide",
     text: "本馆实行实名制分时段预约参观制度\n个人可提前七天（包含预约当天）",
   },
   {
     id: "canal",
+    retrievedAt: "2026-12-28T03:12:19.453Z",
     url: "https://water.suzhou.gov.cn/slj/gsq/202512/f62cb034b64749a780f78ca7a50f824a.shtml",
     text: "平江路北起东北街，南至干将路\n平江河与之平行",
   },
   {
     id: "tower",
+    retrievedAt: "2026-12-28T03:18:42.833Z",
     url: "https://dfzb.suzhou.gov.cn/dfzb/xfz/201106/e06dc6a18bef497db2d341fb711a7a26.shtml",
     text: "北寺塔位于桃花坞大街东端",
   },
   {
     id: "boat",
+    retrievedAt: "2026-12-28T03:18:42.983Z",
     url: "https://wglj.suzhou.gov.cn/szwhgdhlyj/yeguang/202609/e247690defab4fa789a49d4b194bd997.shtml",
     text: "在古戏台码头、白居易码头可乘船夜游山塘河",
+  },
+  {
+    id: "venue",
+    retrievedAt: "2026-12-28T03:12:19.098Z",
+    url: "https://visitsz.wglj.suzhou.com.cn/venue-detail.aspx?id=45",
+    text: "9:00-17:00（16:30停止入馆）",
+  },
+  {
+    id: "museum-area",
+    retrievedAt: "2026-12-28T03:16:28.491Z",
+    url: "https://www.wikidata.org/wiki/Special:EntityData/Q998042.json",
+    text: "31.32514 120.62354",
+  },
+  {
+    id: "venue-area",
+    retrievedAt: "2026-12-28T03:16:51.357Z",
+    url: "https://zh.wikipedia.org/wiki/苏州评弹博物馆",
+    text: "31.31474°N 120.63091°E",
+  },
+  {
+    id: "canal-area",
+    retrievedAt: "2026-12-28T03:16:29.508Z",
+    url: "https://www.wikidata.org/wiki/Special:EntityData/Q10281548.json",
+    text: "31.31525 120.62981",
+  },
+  {
+    id: "tower-area",
+    retrievedAt: "2026-12-28T03:16:29.161Z",
+    url: "https://www.wikidata.org/wiki/Special:EntityData/Q836041.json",
+    text: "31.3245 120.615",
   },
 ];
 
@@ -78,9 +113,8 @@ export const suzhou: Review = {
     focus: ["苏博本馆", "评弹博物馆"],
   },
   research: {
-    pages: sources.map((s, i) => ({
+    pages: sources.map((s) => ({
       ...s,
-      retrievedAt: i < 3 ? "2026-12-28T03:08:00Z" : "2026-12-28T03:09:00Z",
       truncated: true,
     })),
     gaps: ["评弹展览当日规则及山塘游船历史班次未核实，各自保留不依赖入场的选择。"],
@@ -88,7 +122,7 @@ export const suzhou: Review = {
   draft: {
     title: "在苏州，等一盏灯和一段书",
     intro:
-      "三天两晚只给周六上半天留一个硬约束。周五拍天光退到河面的一刻，周六从博物馆的窗走到书场，周日把相机收慢一点。",
+      "把周六下午留给一整回评弹，少逛一座园林。周五等山塘亮灯，周六从苏博的窗景走到书场，周日沿桃花坞找塔影。",
     preparation: [
       {
         label: "先看预约",
@@ -105,15 +139,58 @@ export const suzhou: Review = {
     ],
     places: [
       { id: "shantang", name: "七里山塘", area: "山塘", location: "山塘河沿岸公共步道一带" },
-      { id: "subo", name: "苏州博物馆本馆", area: "东北街", location: "东北街 204 号，认准本馆大门" },
+      {
+        id: "subo",
+        point: {
+          system: "WGS84",
+          precision: "area",
+          lat: 31.32514,
+          lon: 120.62354,
+          sourceId: "museum-area",
+        },
+        name: "苏州博物馆本馆",
+        area: "东北街",
+        location: "东北街 204 号，认准本馆大门",
+      },
       {
         id: "pingtan",
+        point: {
+          system: "WGS84",
+          precision: "area",
+          lat: 31.31474,
+          lon: 120.63091,
+          sourceId: "venue-area",
+        },
         name: "中国苏州评弹博物馆",
         area: "平江",
         location: "中张家巷 3 号，书场与展览分别确认",
       },
-      { id: "pingjiang", name: "平江路", area: "平江", location: "从中张家巷口就近选一段河街" },
-      { id: "taohuawu", name: "北寺塔与桃花坞", area: "桃花坞", location: "从桃花坞大街东端向西走" },
+      {
+        id: "pingjiang",
+        point: {
+          system: "WGS84",
+          precision: "area",
+          lat: 31.31525,
+          lon: 120.62981,
+          sourceId: "canal-area",
+        },
+        name: "平江路",
+        area: "平江",
+        location: "从中张家巷口就近选一段河街",
+      },
+      {
+        id: "taohuawu",
+        point: {
+          system: "WGS84",
+          precision: "area",
+          lat: 31.3245,
+          lon: 120.615,
+          sourceId: "tower-area",
+        },
+        name: "北寺塔与桃花坞",
+        area: "桃花坞",
+        location: "从桃花坞大街东端向西走",
+      },
     ],
     activities: [
       {
@@ -210,7 +287,14 @@ export const suzhou: Review = {
             body: "展览适合细看器物与沿革，少了现场的声腔和观众反应。只留半小时也可看完一个主题。",
           },
         ],
-        facts: [],
+        facts: [
+          {
+            kind: "standing",
+            sourceId: "venue",
+            claim: "场馆资料列出常规开放时间 9:00–17:00，16:30 停止入馆。当天展厅安排仍需确认。",
+            quote: "9:00-17:00（16:30停止入馆）",
+          },
+        ],
         risks: ["hall-closed", "exhibit-booking"],
         check: "单独核实展厅开放、末次入馆和是否需预约。演出时间及购票规则不适用于展览。",
       },
@@ -248,6 +332,7 @@ export const suzhou: Review = {
     arrangements: [
       {
         id: "dusk",
+        durationMinutes: 60,
         activityId: "blue-hour",
         idea: "晚饭前后，先用眼睛选一处有倒影的位置。",
         suggested: { start: "18:30", end: "19:40" },
@@ -256,6 +341,7 @@ export const suzhou: Review = {
       },
       {
         id: "night",
+        durationMinutes: 40,
         activityId: "river",
         idea: "若还想换个视角，再加这一段。",
         suggested: { start: "20:00", end: "21:00" },
@@ -264,6 +350,7 @@ export const suzhou: Review = {
       },
       {
         id: "visit",
+        durationMinutes: 105,
         activityId: "garden",
         fixedId: "reserved",
         idea: "入场按预约窗口，参观可以更久。",
@@ -273,6 +360,7 @@ export const suzhou: Review = {
       },
       {
         id: "listen",
+        durationMinutes: 120,
         activityId: "story",
         idea: "午饭后先确认有没有座，再决定如何用这两小时。",
         suggested: { start: "13:00", end: "15:30" },
@@ -288,6 +376,7 @@ export const suzhou: Review = {
       },
       {
         id: "exhibit",
+        durationMinutes: 45,
         activityId: "display",
         idea: "先核实入场条件，再拨半小时到一小时。",
         walkingMinutes: 20,
@@ -301,6 +390,7 @@ export const suzhou: Review = {
       },
       {
         id: "tea",
+        durationMinutes: 60,
         activityId: "break",
         idea: "把茶歇当成独立的一站，也能在展览后加上。",
         walkingMinutes: 10,
@@ -314,6 +404,7 @@ export const suzhou: Review = {
       },
       {
         id: "afternoon",
+        durationMinutes: 75,
         activityId: "along-water",
         idea: "趁天光还亮，拍街面和水面的反差。",
         suggested: { start: "16:00", end: "17:30" },
@@ -322,6 +413,7 @@ export const suzhou: Review = {
       },
       {
         id: "farewell",
+        durationMinutes: 75,
         activityId: "tower-walk",
         idea: "不进馆、不赶场，留一段随时能结束的街拍。",
         suggested: { start: "08:30", end: "10:00" },
@@ -330,6 +422,7 @@ export const suzhou: Review = {
       },
       {
         id: "dawn",
+        durationMinutes: 50,
         activityId: "along-water",
         idea: "若比起新街道更想要一张空镜，就用它换掉北寺塔。",
         suggested: { start: "06:30", end: "07:30" },
