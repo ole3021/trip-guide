@@ -121,6 +121,8 @@ Choose `--region other` outside mainland China. Use `--bounds WEST SOUTH EAST NO
 
 ### Public landmark lookup
 
+A conflicting street number rules out a local match, including aliases. Both lookup paths reject partial names that drop a parenthesized site qualifier. A missing coordinate leaves the written directions intact.
+
 Without any place file, `src/wikidata.ts` accepts only a city and a public landmark attested together in a public page already read by the Run. The draft's optional `reference` supplies the region and a name that also appears in the place's name or directions. This hint is private to planning. No coordinates from the model are accepted. The code submits each distinct public name separately to Wikidata, then fetches claims for the matching item IDs. The lookup has a separate limit of ten names and one batch, with a 15-second deadline. It makes no requests for decisions, unavailable web research or the offline sample.
 
 A hit needs an exact name, a single best-rank Earth [coordinate](https://www.wikidata.org/wiki/Property:P625) of sufficient precision and a unique match within roughly 40 km of the city reference. These heuristics can miss suburbs, transliterations and aliases. They do not prove identity. The offline sample uses saved [Wikidata](https://www.wikidata.org/wiki/Wikidata:Licensing) and [Wikipedia](https://zh.wikipedia.org/wiki/苏州评弹博物馆) references.

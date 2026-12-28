@@ -110,6 +110,7 @@ test("no public evidence, no lookup, even for a plausible-looking draft", async 
   const { request, requests } = service();
   for (const invalid of [
     { ...place, reference: undefined },
+    { ...place, name: place.name + "（南区）" },
     { ...place, city: undefined },
     { ...place, city: "样例城订单号" },
     { ...place, reference: { landmark: "别的地点", region: "other" as const } },

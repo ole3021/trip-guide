@@ -1,6 +1,6 @@
 import { z } from "@intloom/loom-sdk/zod";
 import type { Draft, Research } from "./contract.ts";
-import { distance, mapPoint, type Point } from "./gazetteer.ts";
+import { distance, dropsQualifier, mapPoint, type Point } from "./gazetteer.ts";
 import { publicSource, safeText } from "./research.ts";
 
 function publicName(key: string) {
@@ -66,6 +66,7 @@ export async function wikidataPoints(
     const { landmark, region } = reference;
     if (
       landmark === city ||
+      dropsQualifier(name, landmark) ||
       !publicName(landmark) ||
       !(name.includes(landmark) || location.includes(landmark))
     )

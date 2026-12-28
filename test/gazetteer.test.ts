@@ -172,3 +172,33 @@ test("numeric OSM object IDs are valid only on canonical public source paths", (
   assert.equal(at(url.replace("node", "user")), undefined);
   assert.equal(at(url.replace("www.openstreetmap.org", "private.example")), undefined);
 });
+
+test("a partial name cannot override a branch qualifier or conflicting street number", () => {
+  const branch = { ...place, name: "样例书屋·书店（湖滨店）", location: "中路28–32号二楼" };
+  const store = { ...row, name: "样例书屋" };
+  const locate = (p: typeof place, candidate: object) => resolvePlace(p, "样例", read([candidate]));
+  assert.equal(locate(branch, store), undefined);
+  assert.equal(locate(branch, { ...store, houseNumber: "29" }), undefined);
+  const chain = { ...branch, name: "样例书屋·书店" };
+  assert.equal(locate(chain, { ...store, houseNumber: "207" }), undefined);
+  assert.equal(locate(chain, store), undefined);
+  assert.equal(
+    locate(
+      { ...branch, location: "中路28-32号" },
+      { ...store, name: branch.name, houseNumber: "207" },
+    ),
+    undefined,
+  );
+  assert.equal(
+    locate(branch, { ...store, name: branch.name, houseNumber: "30" })?.landmark,
+    branch.name,
+  );
+  assert.equal(
+    locate(branch, { ...store, aliases: [branch.name], houseNumber: "28" })?.landmark,
+    store.name,
+  );
+  assert.equal(
+    locate({ ...place, location: "北路12号样例书屋2楼" }, { ...store, houseNumber: "120" }),
+    undefined,
+  );
+});

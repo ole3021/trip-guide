@@ -142,6 +142,17 @@ export function readGazetteer(text: string): Gazetteer | undefined {
 
 const normalize = (s: string) => s.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, " ");
 const cityName = (s: string) => normalize(s).replace(/(?<=\p{Script=Han})市$/u, "");
+// A site qualifier distinguishes branches of the same name in one city.
+export function dropsQualifier(name: string, key: string) {
+  const full = normalize(name);
+  const candidate = normalize(key);
+  return (
+    full !== candidate &&
+    full.includes(candidate) &&
+    /\([^()]+\)/u.test(full.replace(candidate, ""))
+  );
+}
+
 type Place = { name: string; area: string; location: string; city?: string | undefined };
 
 export function resolvePlace(place: Place, city: string, gazetteer?: Gazetteer): Point | undefined {
@@ -152,12 +163,21 @@ export function resolvePlace(place: Place, city: string, gazetteer?: Gazetteer):
   const district = area.match(/^[\p{Script=Han}]{1,6}?[区县]/u)?.[0];
   const parts = name.split(/[·、与]/u);
   const address = location.replace(/ /gu, "");
-  const houseNumber = address.match(/^[^，。；、,\d]{1,40}?(\d{1,6})号/u)?.[1];
+  const number = address.match(/^[^，。；、,\d]{1,40}?(\d{1,6})(?:[-–—~至](\d{1,6}))?号/u);
+  const first = Number(number?.[1]);
+  const last = Number(number?.[2] ?? number?.[1]);
   const boundary = /(?:^|[，。；、, ]|从|在|到|至|区|县|市)$/u;
   let best = 0;
   let match: Row | undefined;
   for (const row of gazetteer.points) {
     if (district && row.district && !area.includes(normalize(row.district))) continue;
+    // A conflicting number rules out every alias, including names embedded in directions.
+    if (
+      number &&
+      row.houseNumber &&
+      (Number(row.houseNumber) < first || Number(row.houseNumber) > last)
+    )
+      continue;
     for (const alias of [row.name, ...(row.aliases ?? [])]) {
       const key = normalize(alias);
       let score = 0;
@@ -182,10 +202,12 @@ export function resolvePlace(place: Place, city: string, gazetteer?: Gazetteer):
           score = 6;
       } else if (name === key) {
         if (row.kind === "road") score = location.includes("交叉口") ? 0 : 1;
-        else if (houseNumber && row.houseNumber) score = houseNumber === row.houseNumber ? 6 : 0;
+        else if (number && row.houseNumber) score = 6;
         else score = 5;
       } else if (row.kind === "landmark" && key.length >= 3) {
+        if (dropsQualifier(name, key)) continue;
         if (parts.includes(key)) {
+          if (number && !row.houseNumber) continue;
           const base = key.replace(/(?:广场|大楼|公园|街区)$/u, "");
           score = base.length >= 3 && location.includes(base) ? 4 : 3;
         } else if (location.includes(key)) {
