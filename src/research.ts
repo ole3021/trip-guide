@@ -7,6 +7,7 @@ const privateData =
 export function safeText(value: string) {
   return (
     !privateData.test(value) &&
+    !/(?:用户画像|(?:历史|以往|长期|个人|过去|跨次|保存的|已存|记录的)(?:旅行|消费|出行)?偏好|偏好(?:记录|历史|学习|档案)|根据.{0,8}(?:过去|以往|之前|多次)|你(?:们)?(?:过去|以往|上次|之前|一向|多次)|stored preferences?|preference history|(?:your|user.s) (?:profile|past|previous|history)|\/private\b)/iu.test(value) &&
     !/已隐藏私人信息|链接已隐藏/.test(value) &&
     !/(?:https?:\/\/|www\.|<\/?[a-z]|\]\s*\(|file:|data:|javascript:)/iu.test(value)
   );

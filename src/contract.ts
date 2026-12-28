@@ -150,7 +150,13 @@ export type Page = {
   text: string;
 };
 export type Research = { pages: Page[]; gaps: string[]; unavailable?: boolean };
-export type Review = { brief: Brief; research: Research; draft: Draft };
+export type Review = {
+  brief: Brief;
+  research: Research;
+  draft: Draft;
+  words?: string[];
+  topics?: string[];
+};
 
 // The reader receives references and display facts, never research text or the user's evidence.
 export const guideSchema = draftSchema.extend({

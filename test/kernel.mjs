@@ -72,6 +72,15 @@ try {
   assert.notEqual(next.runId, sample.runId);
   assert.equal(await readFile(next.files.find((f) => f.path.endsWith(".json")).path, "utf8"), json);
 
+  const manage = async (prompt) => {
+    const { outcome } = (await run("preferences", "--prompt", prompt)).result;
+    assert.equal(outcome.status.reason, "completed");
+    assert.deepEqual(outcome.files, []);
+    return outcome.value.data;
+  };
+  assert.deepEqual(await manage("show"), { enabled: false, preferences: [] });
+  assert.equal((await manage("enable")).enabled, true);
+  assert.equal(requests.length, 0);
   const provider = "openai_compatible";
   await cli(
     "provider",
@@ -206,7 +215,60 @@ try {
   assert.ok(requests[4].includes("只走路，不乘船"));
   assert.ok(requests[5].includes("首选重复或跨组"));
   assert.ok(requests.every((body) => !body.includes("PRIVATE-123")));
-  console.log("Verified two sample Runs, four main Runs and nineteen scripted replies.");
+  assert.deepEqual((await manage("show")).preferences, []);
+  const photoRun = async (prompt) => {
+    const start = requests.length;
+    replies.push(
+      { summary: "水边摄影", scenes: [], firstChoice: "西湖", tradeoff: "人多" },
+      {
+        purpose: "水边摄影",
+        flexible: "湖边散步",
+        mode: "free",
+        dates: [],
+        fixed: [],
+        limits: [],
+        overview: "杭州时令",
+        focus: ["西湖摄影", "杭州运河开放"],
+      },
+      { primary: "沿湖走", comparisons: [] },
+      draft,
+    );
+    const { outcome } = (await run("main", "--prompt", prompt)).result;
+    assert.equal(outcome.value.data.status, "saved");
+    for (const { path } of outcome.files)
+      assert.doesNotMatch(
+        await readFile(path, "utf8"),
+        /个人偏好|摄影机位 取景限制|explicit|marker|PRIVATE/,
+      );
+    assert.equal(replies.length, 0);
+    assert.equal(requests.length - start, 4);
+    return requests.slice(start);
+  };
+  await photoRun("以后摄影都优先讲机位。去杭州。订单号 PRIVATE");
+  const learned = (await manage("show")).preferences;
+  assert.deepEqual(
+    learned.map(({ key, basis }) => [key, basis]),
+    [["framing", "explicit"]],
+  );
+  assert.equal((await run("sample")).result.outcome.files.length, 2);
+  assert.deepEqual((await manage("show")).preferences, learned);
+  const used = await photoRun("杭州湖边摄影");
+  assert.deepEqual(
+    used.map((s) => s.includes("摄影机位 取景限制")),
+    [false, false, true, true],
+  );
+  assert.ok(used.every((s) => !/explicit|用户画像|marker|PRIVATE/.test(s)));
+  const skipped = await photoRun("/private 杭州湖边摄影。以后喝茶优先安静。");
+  assert.ok(skipped.every((s) => !s.includes("摄影机位 取景限制")));
+  assert.deepEqual((await manage("show")).preferences, learned);
+  assert.equal((await manage("replace framing quiet")).preferences[0].key, "quiet");
+  assert.deepEqual((await manage("forget quiet")).preferences, []);
+  assert.equal((await manage("disable")).enabled, false);
+  assert.deepEqual(await manage("clear"), { enabled: false, preferences: [] });
+  assert.equal(requests.length, 31);
+  console.log(
+    "Verified three sample Runs, seven main Runs, preference controls and 31 scripted replies.",
+  );
 } finally {
   server.close();
   await cli("kernel", "stop");

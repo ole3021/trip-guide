@@ -32,6 +32,34 @@ The built-in web service uses Tavily when the Kernel starts with `TAVILY_API_KEY
 
 Leave out identities, booking numbers, credentials, private links and home addresses. The model receives the planning material, including file contents after basic filtering, and excerpts from public pages. The web provider receives search terms and page URLs. The local Run retains its history and source material. Automatic filtering cannot recognize every sensitive detail. Review both files before sharing.
 
+## Use preferences across trips
+
+Learning starts **off**. To opt in once, choose **Manage local preferences** with `enable`. This operation runs locally without a model. You can plan normally without enabling it.
+
+```sh
+intloom run ./dist --entry preferences --work-dir . --prompt show
+intloom run ./dist --entry preferences --work-dir . --prompt enable
+intloom run ./dist --entry main --work-dir . --prompt '以后喝茶都优先选安静的地方。这次想在平江路喝茶。'
+intloom run ./dist --entry main --work-dir . --prompt '/private 帮朋友安排苏州一天。'
+```
+
+After enabling, describe what matters in the planning prompt or in replies to planning questions. A clear standing request can take effect on the next trip. A voluntary choice needs two separate successful Runs to become a weaker suggestion. Weak choices expire after 90 days without reinforcement. Attachments and a simple “option two” do not teach preferences. No separate interview is needed.
+
+Your current goals take priority. For example, when resting, check whether you can sit undisturbed. When asking about separate orders, compare serving sizes and unit prices. Only a request for a song calls for checking how to choose one. A suggested service still needs confirmation.
+
+Use the following prompts with `--entry preferences`. Run `show` to see the available keys, each saved choice, its basis and its latest date.
+
+| Prompt | Effect |
+| --- | --- |
+| `replace quiet menu` | Correct a saved quiet tea preference to an interest in tea menus. |
+| `forget menu` | Remove that preference. |
+| `disable` | Stop using and learning preferences. Keep the saved choices until cleared. |
+| `clear` | Erase all choices. The switch keeps its current setting. |
+
+The six recognized topics are quiet tea breaks, total tea cost, tea menus, requesting songs in tea houses, performance synopses and photography angles. Recognition uses a limited set of mostly Chinese expressions. Ambiguous replies can be missed or misread. Check `show` after a change. Use `/private` at the start of your prompt for a guaranteed skip, especially for another traveler. The offline example always skips.
+
+The local Loom Store is shared across working directories for the same local build path and data directory. It does not identify individual travelers. It retains choice codes, evidence categories, dates and short markers for duplicate and stale updates. A relevant public topic may reach the configured model and public search provider. Clearing choices affects future Runs. It cannot retract earlier provider requests, delete Run history or alter saved guides. On a shared computer, keep learning off or use separate data directories.
+
 ## Read the result
 
 A successful Run saves two files in `trip-guide-<run-id>/` under the working directory.

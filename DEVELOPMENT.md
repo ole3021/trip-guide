@@ -21,7 +21,21 @@ bun run check
 ./node_modules/.bin/intloom run ./dist --entry sample --work-dir .
 ```
 
-The check runs TypeScript, unit tests, Loom inspection and compilation, a CLI test and the static reader export. It uses temporary Kernel data and a loopback server for scripted model replies. It exercises both entries, a restart while awaiting an answer, revised choices, recovery from invalid drafts and refusing to deliver a fabricated booking. It uses no live model or web credentials.
+The check runs TypeScript, unit tests, Loom inspection and compilation, a CLI test and the static reader export. It uses temporary Kernel data and a loopback server for scripted model replies. It exercises all three entries, opt-in, topic isolation and per-trip skipping, a restart while awaiting an answer, revised choices, recovery from invalid drafts and refusing to deliver a fabricated booking. It uses no live model or web credentials.
+
+## Current intent and optional learning
+
+`src/preferences.ts` owns a closed vocabulary and versioned Loom Store record. The `preferences` Code entry accepts standard prompt commands. The standalone Store follows the local build identity, independently of the working directory. The offline `sample` bypasses this path. Unknown versions and malformed values disable use. Keep management actions sequential with planning. Storage offers no compare-and-swap guarantee for simultaneous writes.
+
+Planning follows these boundaries.
+
+1. The intent Agent receives the current trip with notes. Only the cleaned prompt and direct answers at the two Workflow questions are eligible for learning. Ignore model tool conversations, attachments, example language and ambiguous third-person contexts. A profile command is never inferred from a model reply.
+2. A Code Step selects at most one public hint for each matching context. Explicit hints outrank repeated choices. A one-time opt-out or an identifiable proxy request skips Store access. Current needs suppress irrelevant hints. Standing withdrawals recognized in direct feedback take effect before delivery.
+3. Supply the public hints to recommendation and writing Steps. With hints, enrich only matching original focus queries with bounded catalog terms. Keep state, dates, markers and learning history out of model inputs and web queries. The topic can affect both the options and the evidence sought. No extra Agent calls are needed on a successful first draft.
+4. `src/editorial.ts` and `src/validate.ts` report concrete issues to the existing repair loop, including unsupported services, omitted live listening, unrelated tea advice, selected label mismatches and canceled reservations. Treat the patterns as limited checks, especially beyond Chinese. Meaning, factual entailment, attribution and the value of individual suggestions still need editorial judgment.
+5. Ordinary observations commit after delivery. The same Run cannot reinforce a choice on replay. A changed Store revision invalidates a pending update. Save failures leave delivered guides intact. One voluntary choice remains inactive, a second separate Run activates it, and each reinforcement restarts the 90-day horizon. Explicit preferences persist until edited or forgotten. Management output is recorded in local Run history.
+
+The local tests exercise these rules separately from the scripted Kernel test. They do not measure open-ended language understanding or verify a live venue.
 
 ## Reader handoff
 

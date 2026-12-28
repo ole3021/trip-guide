@@ -3,11 +3,18 @@ import type { Brief, Review, Research } from "./src/contract.ts";
 import { deliver, needsRevision, resultSchema } from "./src/deliver.ts";
 import { compose, orient, propose, scope } from "./src/planning.ts";
 import { clean, readRequest, researchTrip } from "./src/research.ts";
+import { learn, planPreferences, targetQueries, type Plan } from "./src/preferences.ts";
 import { checkCommitments, checkGuide } from "./src/validate.ts";
 
 const load = code({
   async fn(input, context) {
     return { today: context.startedAt, ...(await readRequest(input, context.fs)) };
+  },
+});
+
+const consider = code({
+  fn(input: { words: string[]; original?: Plan }, context) {
+    return planPreferences(input.words, context, input.original);
   },
 });
 
@@ -23,12 +30,25 @@ const discover = code({
   },
 });
 const research = code({
-  fn(input: { brief: Brief; initial: Research }, context) {
-    return researchTrip(input.brief, context, input.initial);
+  fn(input: { brief: Brief; initial: Research; topics: string[] }, context) {
+    const focus = targetQueries(input.brief.focus, input.topics);
+    return researchTrip({ ...input.brief, focus }, context, input.initial);
   },
 });
 const review = code({ fn: (input: Review) => checkGuide(input) });
-const save = code({ fn: (input: Review, context) => deliver(input, context) });
+const save = code({
+  async fn(input: Review & { words: string[]; plan: Plan }, context) {
+    const result = await deliver(input, context);
+    if (result.data.status === "saved") {
+      try {
+        await learn(input.words, input.plan, context);
+      } catch {
+        return { ...result, summary: result.summary + " 本次未能更新本地偏好。" };
+      }
+    }
+    return result;
+  },
+});
 
 export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSchema })
   .step("load", load)
@@ -36,7 +56,7 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
     input: (data) => JSON.stringify(data),
     route: {
       select: (v) => (v.question ? "ask" : "ready"),
-      cases: { ask: "clarify", ready: "interpret" },
+      cases: { ask: "clarify", ready: "consider" },
     },
   })
   .step(
@@ -53,6 +73,9 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
     }),
     { output: (answer) => clean(answer.value) },
   )
+  .step("consider", consider, {
+    input: (_, { steps }) => ({ words: [steps.load!.prompt, steps.clarify ?? ""] }),
+  })
   .step("interpret", scope, {
     input: (_, { steps }) =>
       JSON.stringify({ ...steps.load, orientation: steps.orient, answer: steps.clarify }),
@@ -60,7 +83,7 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
   .step("checkIntent", confirm, {
     input: (brief, { steps }) => ({
       brief,
-      statements: [steps.load!.prompt, ...steps.load!.notes, steps.clarify ?? ""],
+      statements: [...steps.load!.notes, steps.load!.prompt, steps.clarify ?? ""],
     }),
     route: {
       select: (issues) => (issues.length ? "fix" : "ok"),
@@ -74,7 +97,7 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
   .step("checkCorrection", confirm, {
     input: (brief, { steps }) => ({
       brief,
-      statements: [steps.load!.prompt, ...steps.load!.notes, steps.clarify ?? ""],
+      statements: [...steps.load!.notes, steps.load!.prompt, steps.clarify ?? ""],
     }),
     route: {
       select: (issues) => (issues.length ? "stop" : "ok"),
@@ -84,7 +107,8 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
   .map("scope", (_, { steps }) => steps.correctIntent ?? steps.interpret!)
   .step("discover", discover)
   .step("propose", propose, {
-    input: (research, { steps }) => JSON.stringify({ brief: steps.scope, research }),
+    input: (research, { steps }) =>
+      JSON.stringify({ brief: steps.scope, research, topics: steps.consider!.topics }),
     route: {
       select: (v) => (v.question ? "ask" : "ready"),
       cases: { ask: "decide", ready: "research" },
@@ -99,20 +123,26 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
     })),
     { output: (answer) => clean(answer.value) },
   )
+  .step("reconsider", consider, {
+    input: (decision, { steps }) => ({
+      words: [steps.load!.prompt, steps.clarify ?? "", decision],
+      original: steps.consider!,
+    }),
+  })
   .step("revise", scope, {
-    input: (decision, { steps }) =>
+    input: (_, { steps }) =>
       JSON.stringify({
         ...steps.load,
         answer: steps.clarify,
         previous: steps.scope,
         proposal: steps.propose,
-        decision,
+        decision: steps.decide,
       }),
   })
   .step("checkRevision", confirm, {
     input: (brief, { steps }) => ({
       brief,
-      statements: [steps.load!.prompt, ...steps.load!.notes, steps.clarify ?? "", steps.decide!],
+      statements: [...steps.load!.notes, steps.load!.prompt, steps.clarify ?? "", steps.decide!],
     }),
     route: {
       select: (issues) => (issues.length ? "stop" : "ok"),
@@ -121,7 +151,13 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
   })
   .step("research", research, {
     input: (_, { steps }) => ({
-      brief: steps.revise ?? { ...steps.scope!, focus: steps.propose!.focus ?? steps.scope!.focus },
+      brief: steps.revise ?? {
+        ...steps.scope!,
+        focus: steps.consider!.topics.length
+          ? steps.scope!.focus
+          : (steps.propose!.focus ?? steps.scope!.focus),
+      },
+      topics: (steps.reconsider ?? steps.consider!).topics,
       initial: steps.discover!,
     }),
   })
@@ -130,8 +166,9 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
       JSON.stringify({
         brief: steps.revise ?? steps.scope,
         research: steps.research,
-        proposal: steps.propose,
+        proposal: steps.revise ? undefined : steps.propose,
         feedback: steps.decide,
+        topics: (steps.reconsider ?? steps.consider!).topics,
       }),
   })
   .step("review", review, {
@@ -140,7 +177,10 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
       research: steps.research!,
       draft,
     }),
-    route: { select: (issues) => (issues.length ? "fix" : "ok"), cases: { fix: "repair", ok: "save" } },
+    route: {
+      select: (issues) => (issues.length ? "fix" : "ok"),
+      cases: { fix: "repair", ok: "save" },
+    },
   })
   .step("repair", compose, {
     input: (issues, { steps }) =>
@@ -149,6 +189,7 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
         research: steps.research,
         draft: steps.compose,
         feedback: steps.decide,
+        topics: (steps.reconsider ?? steps.consider!).topics,
         issues,
       }),
   })
@@ -157,6 +198,9 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
       brief: steps.revise ?? steps.scope!,
       research: steps.research!,
       draft: steps.repair ?? steps.compose!,
+      words: [steps.load!.prompt, steps.clarify ?? "", steps.decide ?? ""],
+      plan: steps.reconsider ?? steps.consider!,
+      topics: (steps.reconsider ?? steps.consider!).topics,
     }),
     route: "[END_WORKFLOW]",
   })

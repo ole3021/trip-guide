@@ -12,3 +12,7 @@ entries:
     name: Explore Suzhou offline
     description: Create the historical three-day example without a model or network.
     entry: ./sample.ts
+  preferences:
+    name: Manage local preferences
+    description: Inspect or change optional learning across trips. Off by default. No model required.
+    entry: ./preferences.ts

@@ -1,4 +1,5 @@
 import type { Brief, Review } from "./contract.ts";
+import { reviewAdvice } from "./editorial.ts";
 import { publicSource, safeText } from "./research.ts";
 
 const normal = (s: string) => s.replace(/\s+/gu, "");
@@ -30,8 +31,11 @@ const numbers = (s: string) => (s.match(/\d+(?:\.\d+)?/gu) ?? []).map(Number);
 
 export function checkCommitments(brief: Brief, statements: string[]) {
   const issues: string[] = [];
+  const original = statements.map(normal).join("\n");
   for (const fixed of brief.fixed) {
-    if (!statements.some((statement) => normal(statement).includes(normal(fixed.evidence)))) {
+    const evidence = normal(fixed.evidence);
+    const at = original.lastIndexOf(evidence);
+    if (at < 0) {
       issues.push(fixed.id + " 的依据不在原输入或用户回答中");
     }
     if (
@@ -45,10 +49,41 @@ export function checkCommitments(brief: Brief, statements: string[]) {
     ) {
       issues.push(fixed.id + " 缺少已预约的明确依据");
     }
-    if (fixed.reserved && !normal(fixed.evidence).includes(normal(fixed.name))) {
-      issues.push(fixed.id + " 预约项目名不在用户原句中");
+    const name = normal(fixed.name);
+    if (!evidence.includes(name)) issues.push(fixed.id + " 项目名不在用户原句中");
+    if (
+      !fixed.reserved &&
+      !/必须|务必|一定|保留|不能错过|非去不可|专程|只为|想听的只有|必看|必去|不能换|不可替代|must|keep|required/iu.test(
+        evidence,
+      )
+    )
+      issues.push(fixed.id + " 缺少必须保留的明确依据");
+    if (at >= 0) {
+      const tail = original.slice(at + evidence.length);
+      const cancelled =
+        /取消|撤回|不去|不看|不听|不再保留|不要保留|放弃|退票|退订|改期|取消预订|cancel(?:led|ed)?|drop it|skip it/iu;
+      const later = tail.split(/[。！？\n；;.!?]/u);
+      if (
+        /(?:并未|没有|还没|尚未|并非|不是|假如|比如|例如|如果|no|not)$/iu.test(
+          original.slice(0, at),
+        ) ||
+        cancelled.test(evidence) ||
+        later.some(
+          (part) =>
+            cancelled.test(part) &&
+            !/不取消|未取消|没取消|别取消|不退票|无需取消/u.test(part) &&
+            (part.includes(name) ||
+              /全部取消|都取消|全取消|全部退票/u.test(part) ||
+              (brief.fixed.length === 1 &&
+                /^[，,我已后来经刚现在还是这次它票预约那场张个项都把]{0,20}(?:取消了?$|取消了|撤回|退票|退订|不去了|放弃了|cancelled)/iu.test(
+                  part,
+                ))),
+        )
+      ) {
+        issues.push(fixed.id + " 已撤回、更改或否定，按最新回答重核");
+      }
     }
-    if (fixed.reserved && fixed.window && !hasRange(fixed.evidence, fixed.window)) {
+    if (fixed.window && !hasRange(fixed.evidence, fixed.window)) {
       issues.push(fixed.id + " 预约时段缺少用户依据，只能建议游玩时间");
     }
     if (fixed.window && fixed.window.start >= fixed.window.end) issues.push(fixed.id + " 时段无效");
@@ -58,8 +93,9 @@ export function checkCommitments(brief: Brief, statements: string[]) {
   return [...new Set(issues)];
 }
 
-export function checkGuide({ brief, research, draft }: Review) {
-  const issues: string[] = [];
+export function checkGuide(review: Review) {
+  const { brief, research, draft } = review;
+  const issues = reviewAdvice(review);
   function index<T extends { id: string }>(rows: T[], label: string) {
     const map = new Map(rows.map((item) => [item.id, item]));
     if (rows.length !== map.size) issues.push(label + " ID 重复");
