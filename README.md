@@ -30,6 +30,8 @@ Use UTF-8 files ending in `.txt`, `.md` or `.markdown`. Keep the prompt and note
 
 If the dates are open, ask for a route by day, for example “苏州玩两天，日期未定。第一天下午才到，第二天最多走半小时。” The headings use numbered days. Daily time and walking limits apply separately. Check the calendar and any performances when your dates are firm. You can still request a free list of independent ideas.
 
+When copying a reservation, keep the venue, date and entry time together. Include the year if you know it. Use a numbered day for an undated trip. For example, “第二天已预约摄影课，上午9点入场” keeps that time on day two. For a change to one of several bookings, name the affected activity again. Omit reservation codes and identity documents.
+
 The built-in web service uses Tavily when the Kernel starts with `TAVILY_API_KEY`. If it is running already, check `intloom runs --active` and restart the Kernel when idle. Keep the key in the startup environment and out of prompts, files and `--env`. Web access is optional.
 
 Leave out identities, booking numbers, credentials, private links and home addresses. The model receives the planning material, including file contents after basic filtering, and excerpts from public pages. The web provider receives search terms and page URLs. The local Run retains its history and source material. Automatic filtering cannot recognize every sensitive detail. A separate model call checks the draft against your request, answers and available sources. The draft can be corrected once before review and revised once after review. A revised draft is checked again. Check the delivered files before sharing.
@@ -82,7 +84,7 @@ The local Loom Store is shared across working directories for the same local bui
 
 ## Read the result
 
-Open the result in `trip-guide-<run-id>/` under the working directory. If you only asked for a comparison or a specific answer, read **guide.md**. When a constraint rules out every workable plan, the same file explains why and what would have to change. These answers have no itinerary to load into a map.
+Open the result in `trip-guide-<run-id>/` under the working directory. If you only asked for a comparison or a specific answer, read **guide.md**. If every suggested activity depends on an unverified condition, the Run asks for more information. You can request a comparison instead. When a constraint rules out every workable plan, the same file explains why and what would have to change. These answers have no itinerary to load into a map.
 
 A full guide contains two files.
 

@@ -5,7 +5,7 @@ import { credential, privateData, publicSource, safeText } from "./public.ts";
 export { publicSource, safeText } from "./public.ts";
 
 const credentialValue = new RegExp(
-  credential.source + String.raw`\s*(?:是|为|[:：=#])?\s*["'“]?[a-z\d][\w+./=@#-]*["'”]?`,
+  credential.source + String.raw`\s*(?:是|为|is\b)?\s*[:：=]?\s*#?\s*["'“]?[a-z\d][\w+./=@#-]*(?:[ \t]+\d+(?![\w:：./-]))*["'”]?`,
   "giu",
 );
 

@@ -15,7 +15,10 @@ const root = await mkdtemp(join(tmpdir(), "trip-guide-"));
 const work = join(root, "work");
 const file = join(root, "notes.md");
 await mkdir(work);
-await writeFile(file, "想在杭州拍一段水边的倒影，不设日期。\n订单号 PRIVATE-123");
+await writeFile(
+  file,
+  "想在杭州拍一段水边的倒影，不设日期。\n订单号 PRIVATE-123\nBooking reference is PRIVATE-456\nPassport No. PRIVATE-789",
+);
 const catalog = join(root, "LOCAL-ONLY.places.json");
 await writeFile(
   catalog,
@@ -305,7 +308,7 @@ try {
     assert.match(requests[i], /只走路，不乘船/);
   }
   assert.doesNotMatch(requests[6], /首选重复或跨组|拍摄湖面倒影/);
-  assert.ok(requests.every((body) => !body.includes("PRIVATE-123")));
+  assert.ok(requests.every((body) => !/PRIVATE-(?:123|456|789)/.test(body)));
   assert.deepEqual((await manage("show")).preferences, []);
   const photoRun = async (prompt) => {
     const start = requests.length;
@@ -691,8 +694,80 @@ try {
   assert.equal(days.activities.length, 1);
   assert.equal(replies.length, 0);
   assert.equal(requests.length, 78);
+  // The same place on two days does not make a reservation transferable.
+  const evidence = "第二天已约湖边摄影课，上午9点入场";
+  const requestsForTrip = [...indexed("两天水边摄影"), ...indexed(evidence, "class")];
+  const booked = {
+    ...both,
+    mode: "day",
+    dayCount: 2,
+    purpose: "第一天自行拍摄，第二天保留摄影课",
+    needs: [
+      ...intent("两天水边摄影"),
+      { ...intent(evidence)[0], id: "class", task: "fixed", fixedId: "ticket" },
+    ],
+    fixed: [
+      { id: "ticket", name: "湖边摄影课", evidence, day: 2, reserved: true, entryTime: "09:00" },
+    ],
+  };
+  const lesson = structuredClone(weekend);
+  lesson.activities.push({
+    ...draft.activities[0],
+    id: "lesson",
+    name: "湖边摄影课",
+    summary: "在指导下练习拍水纹",
+    how: "提前与老师确认集合位置",
+  });
+  Object.assign(lesson.arrangements[1], {
+    activityId: "lesson",
+    fixedId: "ticket",
+    idea: "练习水纹构图",
+  });
+  replies.push(
+    {
+      requests: requestsForTrip,
+      summary: "保留摄影课",
+      scenes: [],
+      firstChoice: "湖岸",
+      tradeoff: "第二天预留上课时间",
+    },
+    { ...booked, fixed: [{ ...booked.fixed[0], day: 1 }] },
+    booked,
+    { primary: "第一天自由拍摄，第二天跟老师练习", comparisons: [] },
+    lesson,
+    {
+      checks: [
+        {
+          ...approved.checks[0],
+          evidence: [
+            ...approved.checks[0].evidence,
+            { target: "arrangement-pier", quote: "拍倒影" },
+          ],
+        },
+        {
+          id: "class",
+          outcome: "fulfilled",
+          evidence: [{ target: "arrangement-again", quote: "湖边摄影课" }],
+        },
+      ],
+      issues: [],
+    },
+  );
+  const corrected = (await run("main", "--prompt", "两天水边摄影，" + evidence)).result.outcome;
+  assert.equal(corrected.value.data.status, "saved", JSON.stringify(corrected.value));
+  assert.match(requests[80], /第几天/);
+  const retained = JSON.parse(
+    await readFile(corrected.files.find((f) => f.path.endsWith(".json")).path, "utf8"),
+  );
+  assert.deepEqual(retained.groups[1].selected, ["again"]);
+  assert.equal(retained.groups[1].date, undefined);
+  assert.equal(retained.arrangements[0].booking, undefined);
+  assert.equal(retained.arrangements[1].entryTime, "09:00");
+  assert.equal(retained.arrangements[1].booking.basis, "user");
+  assert.equal(replies.length, 0);
+  assert.equal(requests.length, 84);
   console.log(
-    "Verified three sample Runs, thirteen main Runs, preference controls and 78 scripted replies.",
+    "Verified three sample Runs, fourteen main Runs, preference controls and 84 scripted replies.",
   );
 } finally {
   server.close();

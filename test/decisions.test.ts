@@ -320,3 +320,39 @@ test("a feasible part can survive an explicit gap, with a verifiable caveat", ()
   report.checks[0]!.outcome = "failed";
   assert.match(auditIssues(review, report).join(), /尚未按要求处理/);
 });
+
+test("a requested fallback needs a distinct usable choice, not a second mandatory stop", () => {
+  const review = structuredClone(suzhou);
+  const fallback = { ...need("backup", "另给一个备选", "alternative"), query: "查备选开放条件" };
+  review.brief.needs = [photo, fallback];
+  assert.deepEqual(checkNeeds(
+    { ...review.brief, fixed: [] },
+    { ...trip, prompt: "想拍照，另给一个备选" },
+  ), []);
+  assert.deepEqual(priorities(review.brief), [fallback.query]);
+  const evidence = review.draft.arrangements.map((item) => ({
+    target: "arrangement-" + item.id, quote: item.idea,
+  }));
+  const report = auditSchema.parse({
+    checks: [
+      { id: photo.id, outcome: "fulfilled", evidence },
+      { id: fallback.id, outcome: "fulfilled", evidence: [] },
+    ],
+    issues: [],
+  });
+  const row = report.checks[1]!;
+  const cite = (id: string) => evidence.find((e) => e.target === "arrangement-" + id)!;
+  for (const id of ["listen", "night"]) {
+    row.evidence = [cite(id)];
+    assert.match(auditIssues(review, report).join(), /backup.*备选/);
+  }
+  row.evidence = [cite("exhibit")];
+  assert.deepEqual(auditIssues(review, report), []);
+  row.evidence.push(cite("listen"));
+  report.checks[0]!.evidence = evidence.filter((e) => e.target !== "arrangement-listen");
+  assert.match(auditIssues(review, report).join(), /arrangement-listen.*有效需求/);
+  report.checks[0]!.evidence = evidence;
+  row.evidence = [cite("exhibit")];
+  review.brief.needs[1]!.task = "experience";
+  assert.match(auditIssues(review, report).join(), /backup.*首选/);
+});

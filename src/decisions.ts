@@ -2,6 +2,8 @@ import type { WorkflowView } from "@intloom/loom-sdk";
 import { checkCalendar } from "./calendar.ts";
 import type { Brief, Need } from "./contract.ts";
 
+const selectable = ["experience", "alternative", "support"];
+
 type Choice = NonNullable<Need["choice"]>;
 type Orientation = {
   summary: string;
@@ -45,8 +47,7 @@ export function question(
   for (const need of needs) if (need.choice) choices.set(need.id, need.choice);
   for (const item of view?.choices ?? []) {
     const id = "need" in item && typeof item.need === "string" ? item.need : undefined;
-    if (id && !needs.some((n) => n.id === id && (n.task === "experience" || n.task === "support")))
-      continue;
+    if (id && !needs.some((n) => n.id === id && selectable.includes(n.task))) continue;
     choices.set(id ?? item.question, item);
   }
   if (!choices.size && !view?.question) return;
@@ -121,7 +122,7 @@ export function checkNeeds(brief: Brief, trip: Conversation, previous?: Brief) {
         : !!fixedId
     )
       issues.push(need.id + " 仅明确要保留的本人活动可关联已定事项。");
-    if (need.choice && (!["experience", "support"].includes(task) || brief.request !== "guide"))
+    if (need.choice && (!selectable.includes(task) || brief.request !== "guide"))
       issues.push(need.id + " 只为未决重要体验提供选项，已有决定或单纯比较无需确认。");
   }
   for (const fixed of brief.fixed) {
@@ -139,7 +140,7 @@ export function priorities(brief: Brief) {
   return [
     ...new Set([
       ...queries(["constraint", "fixed"]),
-      ...queries(["experience", "answer", "support"]),
+      ...queries(["experience", "answer", "support", "alternative"]),
     ]),
   ];
 }

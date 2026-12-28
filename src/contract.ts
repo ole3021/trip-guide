@@ -40,6 +40,7 @@ export const needsSchema = z
       quote: text.describe("从 origin 逐字摘取连续原话，选项序号取用户回答"),
       task: z.enum([
         "experience",
+        "alternative",
         "answer",
         "fixed",
         "support",
@@ -265,7 +266,7 @@ const guideShape = draftSchema.extend({
   sources: z.array(
     z.strictObject({
       id,
-      url: z.httpUrl(),
+      url: z.url({ protocol: /^https?$/ }),
       retrievedAt: z.iso.datetime({ offset: true }),
       truncated: z.boolean(),
     }),

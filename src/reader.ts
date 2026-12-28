@@ -58,7 +58,11 @@ export function readerIssues(guide: Omit<Guide, "version">, limits: Brief["limit
     admission.set(activity.id, rule);
   }
   if (!guide.groups.some((group) => group.selected.length))
-    issues.push("须先给出一套首选，读者之后可自行留空");
+    issues.push(
+      guide.arrangements.every((a) => a.pending)
+        ? "所有候选都有待核实的参与条件，暂时无法推荐首选。请补充条件依据，或先只比较候选，不安排行程。"
+        : "须先给出一套首选，读者之后可自行留空",
+    );
   const used = new Set<string>();
   const schedule = itinerary(guide, limits, admission, arrangements);
   for (const [i, group] of guide.groups.entries()) {
