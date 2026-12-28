@@ -53,7 +53,7 @@ The intent Agent records whether the user wants a guide, a comparison or an answ
 
 ## Reader handoff
 
-Run `bun run handoff` to produce the [sample](examples/suzhou.md), its `guide.json`, a structural JSON Schema and a browser module in `.local/handoff/`. This also tests the generated module against both the sample and a broken reference. Copy `reader.mjs` into a reader once per format release. Never execute code supplied inside an uploaded guide.
+Run `bun run handoff` to produce the [sample](examples/suzhou.md), its `guide.json`, a structural JSON Schema and a browser module in `.local/handoff/`. The check imports a copy of `reader.mjs` outside the source tree in Node.js. It checks the exported sample, edited selections, pending candidates and broken links. Browser interaction belongs to [Trip Guide H5](https://github.com/ole3021/trip-guide-h5). Keep a trusted copy of the reader with that application. Never execute code supplied inside an uploaded guide.
 
 ```js
 import { guideSchema, choicesFor } from "./reader.mjs";
@@ -65,6 +65,20 @@ const firstGroup = choicesFor(guide, guide.groups[0]);
 ```
 
 Handle malformed JSON at the file boundary. Validate the original guide before applying reader edits. The same schema runs before delivery writes either file. The browser entry in `src/guide.ts` includes feature labels and uses `src/reader.ts` to check ownership, sources, time constraints and linked substitutions. JSON Schema alone describes only the shape. Checking original excerpts, traveler commitments and private limits still requires `src/validate.ts` during planning.
+
+### Writing for a reader
+
+The writing Agent in `src/planning.ts` and the independent reviewer in `src/audit.ts` use these conventions. They guide the wording. Earlier format 3 guides can use other wording and a single practical note.
+
+| Field | Reader use |
+| --- | --- |
+| `title`, `intro`, group `title` and `advice` | Use the short titles for navigation. The introduction and group summaries describe the original plan. Derive current counts, order and dates from the data. After edits, keep the original advice separate from a summary of the new choices. |
+| `preparation`, `gaps` | Keep trip-wide advice and research limitations available. Derive reminders for the current selection from the affected activities and arrangements. |
+| Activity `name` and `summary` | A short place and action such as “平江路 · 在巷口拍倒影” and one concrete impression work in the list, map and alternatives. Use the full name as supplied. A name can also omit the place or separator. |
+| Activity `notes`, `why`, `how`, `risks` and `check` | Lead with the first one or two practical questions in order, using their labels as headings and bodies as answers. Keep the rationale, instructions, remaining notes and limitations available. Highlight one condition that could change the choice. |
+| Arrangement `idea`, `returnReason` and timing | Explain the original sequence separately from reusable activity text. Keep dated notices, reservations and unresolved participation conditions with the individual arrangement. |
+
+Use IDs to resolve the place, activity and arrangement. The same address can have different entry rules. A repeated activity can have a different session on another date. Short labels and translated names are display text and can repeat.
 
 ## Static guide v3
 
@@ -94,7 +108,7 @@ choicesFor(guide, saturday, { feature: "exhibition", selected }); // visit, exhi
 choicesFor(guide, saturday, { selected }); // full pool
 ```
 
-Filtering does not edit the guide or selection. A shared choice remains visible as selected. List and map clients can resolve the same IDs. Missing coordinates must leave details accessible. Version 3 retains the v2 point format.
+Filtering does not edit the guide or selection. `forId` looks up links from the original recommendation, even after that item was removed. The `selected` argument controls the flags on the returned items. A reader offering to replace an item should check that it is still selected. A shared choice remains visible as selected. List and map clients can resolve the same IDs. Missing coordinates must leave details accessible. Version 3 retains the v2 point format.
 
 ### Offline locations
 
@@ -159,7 +173,7 @@ Only an arrangement can have a dated `announcement`. Its `first` and `last` are 
 - `src/commitments.ts` compares the selected object, speaker, date, time and reservation status with the surrounding user statement and later corrections. It also checks for omitted explicit commitments. A single entry time stays a single instant. A named work can match a dated announcement when the claim and supporting excerpt both name it. Keep the reusable title general.
 - `src/schedule.ts` checks entry deadlines separately from closing times. A stated stop time excludes arrivals at or after the cutoff. For ordered groups it simulates the default and each linked substitution against the same neighbors, including transfers, visit duration and total walking. Flexible visits may start later to avoid counting idle time before the first fixed stop. Gaps between fixed stops count toward the time limit. An unordered checklist keeps optional visits independent. No check predicts travel time or validates arbitrary combinations of reader edits.
 - A candidate whose participation depends on an unresolved condition can remain in the pool. Read `arrangements[].pending` for the condition. The Markdown places it ahead of the visit description. The candidate cannot be a default or a linked substitute.
-- `src/evidence.ts` checks excerpts, amounts, time ranges and local announcement context. The model supplies text only. The draft parser drops coordinates from model responses. A readable location survives without a map point. These are bounded checks. They cannot establish the meaning of every sentence, infer unstated conditions or guarantee that an extracted commitment is complete.
+- `src/evidence.ts` checks excerpts, amounts, time ranges and local announcement context. `src/editorial.ts` checks titles in Chinese book-title marks copied from a dated announcement into another activity's advice or claims. Reusing that announcement excerpt as the only standing evidence fails the check. The model supplies text only. The draft parser drops coordinates from model responses. A readable location survives without a map point. These are bounded checks. They cannot establish the meaning of every sentence, infer unstated conditions or guarantee that an extracted commitment is complete.
 
 ### Public research
 
@@ -167,4 +181,4 @@ Discovery samples the region and relevant field reports before a proposal. Detai
 
 Local research records distinguish a discovery query, a reference lookup and a search for firsthand experience. These labels describe how a page was found. The Agent still needs to check the publisher, subject, effective dates and exceptions. Experience lookups can support background observations. Official rules and announcements require independent evidence. Live availability remains unknown. Original pages, lookup labels, private statements and preference data stay outside the public package.
 
-The fixture in `src/suzhou.ts` contains eight activities and nine arrangements. Its three pools of 2, 5 and 2 choices support 8,150 ordered selections including empty days when each arrangement is selected at most once. The test enumerates these combinations without implementing a reader, sharing service or short-code protocol.
+The fixture in `src/suzhou.ts` contains nine activities and nine arrangements. The afternoon street photographs and early morning empty lanes share a place and have distinct advice. The three pools of 2, 5 and 2 choices support 8,150 ordered selections including empty days when each arrangement is selected at most once. The test enumerates these combinations. The scripted Kernel test also exercises one activity reused across arrangements.

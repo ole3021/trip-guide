@@ -18,7 +18,11 @@ test("historical guide separates sessions, suggestions, reservations and repeat 
   assert.match(prose, /现场购票不保证有座/);
   assert.match(prose, /演出时间及购票规则不适用于展览/);
   assert.equal(guide.arrangements.find((a) => a.id === "exhibit")?.session, undefined);
-  assert.equal(guide.arrangements.filter((a) => a.activityId === "along-water").length, 2);
+  const walks = guide.arrangements
+    .filter((a) => a.id === "afternoon" || a.id === "dawn")
+    .map((row) => guide.activities.find((activity) => activity.id === row.activityId)!);
+  assert.deepEqual(walks.map((a) => a.placeId), ["pingjiang", "pingjiang"]);
+  assert.deepEqual(walks.map((a) => a.name), ["平江路 · 在巷口拍倒影", "平江路 · 清晨拍水巷空镜"]);
   assert.deepEqual(
     guide.groups.map((g) => g.pool.length),
     [2, 5, 2],
@@ -140,7 +144,7 @@ for (const mode of ["free", "area"] as const) {
     assert.ok(renderGuide(g).includes(g.activities[0]!.how));
     assert.match(
       renderGuide(g),
-      /建议顺序.*\n\n1\. .*借一扇窗读园林\n2\. .*听一回苏州评弹.*备选 .*评弹展览.*茶\n3\. .*两种速度.*备选 .*茶/,
+      /建议顺序.*\n\n1\. .*隔窗看庭院\n2\. .*听苏州评弹.*备选 .*看展.*茶\n3\. .*巷口拍倒影.*备选 .*茶/,
     );
     if (mode === "free") assert.doesNotMatch(renderGuide(g), / → /);
     r.draft.arrangements[0]!.suggested = { start: "12:00", end: "13:00" };

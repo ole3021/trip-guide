@@ -53,6 +53,7 @@ export function reviewAdvice({ brief, draft, topics = [], notes = [], words = []
   const performed = new Set(
     draft.arrangements.filter((a) => selected.has(a.id)).map((a) => a.activityId),
   );
+  const programs = draft.arrangements.flatMap((row) => row.announcement?.details ?? []);
   const publicParts = [
     ...draft.places.flatMap((p) => [p.name, p.area, p.location]),
     draft.title,
@@ -105,9 +106,20 @@ export function reviewAdvice({ brief, draft, topics = [], notes = [], words = []
       .map((f) => f.quote)
       .join("\n");
     const related = draft.arrangements.filter((row) => row.activityId === a.id);
-    for (const part of [...play, a.check, ...a.risks].flatMap((value) =>
-      value.split(/[。；，,;\n]/u),
-    )) {
+    const reusable = [...play, a.check, ...a.risks];
+    // Repeating a program excerpt as a standing fact does not establish a separate exhibit.
+    const claims = [...reusable, ...a.facts.map((f) => f.claim)];
+    for (const title of new Set(claims.join("\n").match(/《[^》]+》/gu))) {
+      const notices = programs.filter((d) => d.claim.includes(title));
+      if (!notices.length) continue;
+      const independent = a.facts.some((fact) => {
+        if (fact.kind !== "standing" || !fact.quote.includes(title)) return false;
+        const excerpt = fact.quote.replace(/\s+/gu, "");
+        return !notices.some((d) => d.quote.replace(/\s+/gu, "").includes(excerpt));
+      });
+      if (!independent) issues.push(a.id + " 当期篇目不能作为其他活动的依据，请提供独立的常规资料");
+    }
+    for (const part of reusable.flatMap((value) => value.split(/[。；，,;\n]/u))) {
       const cutoff = closingEntry(part);
       if (cutoff && !a.facts.some((f) => f.kind === "standing" && closingEntry(f.quote) === cutoff))
         issues.push(a.id + " 停止入场时刻须有本活动的规则依据");
@@ -115,9 +127,7 @@ export function reviewAdvice({ brief, draft, topics = [], notes = [], words = []
     inspect(
       a.id,
       [
-        ...play,
-        a.check,
-        ...a.risks,
+        ...reusable,
         ...related.flatMap((row) => [row.idea, row.pending ?? "", row.returnReason ?? ""]),
       ],
       facts,

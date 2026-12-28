@@ -78,6 +78,7 @@ test("an undated outing can have a time budget without imposing the whole list o
   for (const a of r.draft.arrangements) {
     delete a.suggested;
     delete a.alternatives;
+    delete a.pending;
   }
   r.draft.activities = r.draft.activities.filter((a) =>
     r.draft.arrangements.some((row) => row.activityId === a.id),

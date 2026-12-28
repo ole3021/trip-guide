@@ -95,6 +95,7 @@ try {
     [2, 5, 2],
   );
   const historical = JSON.parse(json);
+  assert.match(historical.arrangements.find((a) => a.id === "night").pending, /是否开航/);
   assert.deepEqual(historical.arrangements.find((a) => a.id === "listen").alternatives, [
     "exhibit",
     "tea",
@@ -686,6 +687,8 @@ try {
   assert.equal(days.groups.length, 2);
   assert.ok(days.groups.every((g) => !g.date));
   assert.equal(days.arrangements.find((a) => a.id === "pier").pending, condition);
+  assert.deepEqual(days.arrangements.map((a) => a.activityId), ["photo", "photo", "photo"]);
+  assert.equal(days.activities.length, 1);
   assert.equal(replies.length, 0);
   assert.equal(requests.length, 78);
   console.log(

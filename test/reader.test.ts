@@ -103,6 +103,7 @@ function undated(): Review {
   draft.arrangements = draft.arrangements.slice(0, 2);
   draft.groups = draft.arrangements.map((a) => {
     delete a.suggested;
+    delete a.pending;
     return { id: a.id, title: a.id, advice: "留意水位", pool: [a.id], selected: [a.id] };
   });
   return review;

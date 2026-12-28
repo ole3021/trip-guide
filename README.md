@@ -14,7 +14,7 @@ intloom run ./dist --entry sample --work-dir .
 
 This Chinese example follows three days in Suzhou, June 5–7, 2026. It uses saved historical references, a **simulated** museum reservation and a separately announced performance. No model, network connection or booking is involved.
 
-On Saturday, you can listen to Suzhou Pingtan or explore the exhibition at the same address. The exhibition has its own admission rules. A quiet tea break is listed once and works in place of either the performance or the afternoon photo walk. You can also add it separately.
+Friday's boat trip remains a possibility to check. The saved source cannot establish that evening's departures. On Saturday, you can listen to Suzhou Pingtan or explore the exhibition at the same address. The exhibition has its own admission rules. A quiet tea break is listed once and works in place of either the performance or the afternoon photo walk. You can also add it separately.
 
 ## Plan your own trip
 
@@ -88,6 +88,8 @@ A full guide contains two files.
 
 - **guide.md** presents the recommendation, alternatives, practical notes and sources.
 - **guide.json** contains the same guide as a versioned static package for a reader or map. It leaves out research excerpts, reservation credentials and alternative full itineraries. Use a reader that supports guide format 3. Regenerate earlier guides before importing them into this reader.
+
+Open **guide.json** in [Trip Guide H5](https://github.com/ole3021/trip-guide-h5) to browse the activities and adjust your list. Keep the original file if you share your choices. A travel companion needs the same guide version to use a selection code. Changing the list leaves reservations and published times in place. A shared guide cannot transfer a ticket.
 
 Look for short labels such as 看展 (exhibition) or 品茶 (tea) beside each summary. Read the activity on its own for tips on taking part and deciding if it suits you. A visit can include separate times for suggested arrival, an announced performance and a personal booking. Check the dates on a program or ticket notice before relying on it.
 
