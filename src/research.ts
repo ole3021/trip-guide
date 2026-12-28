@@ -91,7 +91,7 @@ export function publicSource(url: string) {
 }
 
 export async function researchTrip(
-  brief: Pick<Brief, "overview" | "focus" | "experience">,
+  brief: Pick<Brief, "overview" | "focus" | "experience"> & { priority?: string[] },
   context: Pick<CodeContext, "web" | "signal"> & { storage: Pick<StorageApi, "set"> },
   previous?: Research,
   restart = false,
@@ -118,7 +118,11 @@ export async function researchTrip(
   const queries = new Map<string, Lookup>();
   if (!previous || restart) queries.set(brief.overview, "overview");
   const experience = new Set(brief.experience);
-  const references = [...new Set(brief.focus)].filter((q) => !experience.has(q));
+  for (const query of brief.priority ?? []) {
+    if (!queries.has(query)) queries.set(query, experience.has(query) ? "experience" : "reference");
+    experience.delete(query);
+  }
+  const references = [...new Set(brief.focus)].filter((q) => !experience.has(q) && !queries.has(q));
   const capacity = Math.floor((limit - requests) / 2);
   const slots = Math.max(0, capacity - queries.size - experience.size);
   for (const q of references.slice(0, slots)) queries.set(q, "reference");

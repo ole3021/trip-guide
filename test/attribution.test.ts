@@ -114,3 +114,10 @@ test("the same venue does not make a second activity part of a ticketed session"
   visit.announcement = structuredClone(show.announcement)!;
   assert.match(checkGuide(r).join(), /场次的全部依据/);
 });
+
+test("withholding a rejected file never echoes private option names in the diagnostics", async () => {
+  const { needsRevision } = await import("../src/deliver.ts");
+  const result = needsRevision(["订单号 DEMO123 对应的引文不符", "核实取舍"]);
+  assert.doesNotMatch(JSON.stringify(result), /DEMO123/);
+  assert.match(JSON.stringify(result), /核实取舍/);
+});

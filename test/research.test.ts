@@ -216,3 +216,41 @@ test("changing destination and following up keeps retired source IDs reserved", 
   assert.ok(result.checks?.every((c) => !["one", "old"].includes(c.query)));
   assert.ok(result.checks?.filter((c) => c.status === "read").every((c) => c.sourceIds.length > 0));
 });
+
+test("reserve first checks for each delegated decision and account for overflow", async () => {
+  const priority = Array.from({ length: 7 }, (_, i) => "venue " + i);
+  const calls: string[] = [];
+  const outcome = await researchTrip(
+    {
+      overview: "region",
+      priority,
+      focus: [...priority, "extra"],
+      experience: ["field", "visitor"],
+    },
+    {
+      web: {
+        async search({ query }) {
+          calls.push(query);
+          return { status: "ok", retrievedAt: "2026-06-01T00:00:00Z", results: [] };
+        },
+        async read() {
+          assert.fail("no results");
+        },
+      },
+      signal: new AbortController().signal,
+      storage: {
+        async set() {
+          assert.fail("no pages");
+        },
+      },
+    },
+    { pages: [], requests: 4, gaps: [] },
+    false,
+    3,
+  );
+  assert.deepEqual(calls, priority.slice(0, 6));
+  assert.deepEqual(
+    outcome.checks?.filter((c) => c.status === "deferred").map((c) => c.query),
+    ["venue 6", "field", "visitor", "extra"],
+  );
+});

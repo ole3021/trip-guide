@@ -18,6 +18,9 @@ export function itinerary(
   const areaFor = new Map(draft.activities.map((a) => [a.id, a.placeId && areas.get(a.placeId)]));
   let visited = new Set<string>();
   let lastArea = "";
+  const overall = brief.limits.find((l) => !l.date);
+  let elapsed = 0;
+  let totalWalking = 0;
 
   return (group: Group) => {
     const issues: string[] = [];
@@ -116,7 +119,16 @@ export function itinerary(
         errors.push(group.id + " 含转场的总时长超过可用时间");
       if (limits?.maxWalkingMinutes !== undefined && walking > limits.maxWalkingMinutes)
         errors.push(group.id + " 步行负担超限");
+      const duration = began === undefined ? 0 : end - began;
+      if (overall && !free) {
+        if (elapsed + duration > Math.min(until - from, overall.maxMinutes ?? Infinity))
+          errors.push(group.id + " 整段路线与转场超过可用总时长");
+        if (totalWalking + walking > (overall.maxWalkingMinutes ?? Infinity))
+          errors.push(group.id + " 整段路线步行负担超限");
+      }
       if (!candidate && !free) {
+        elapsed += duration;
+        totalWalking += walking;
         visited = seen;
         lastArea = area;
       }

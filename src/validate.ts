@@ -49,6 +49,10 @@ export function checkGuide(review: Review) {
     brief.limits.some((l) => l.available && l.available.start >= l.available.end)
   )
     issues.push("每日约束重复或时间段无效");
+  for (const place of places.values()) {
+    if (!draft.activities.some((a) => a.placeId === place.id))
+      issues.push(place.id + " 地点未使用");
+  }
   for (const page of sources.values()) {
     if (!publicSource(page.url) || !Number.isFinite(Date.parse(page.retrievedAt)))
       issues.push(page.id + " 来源网址或读取时间无效");
@@ -268,7 +272,8 @@ export function checkDocument(review: EditorialReview) {
       issues.push(fixed.id + " 请说明已定事项对判断的影响");
   if (new Set(draft.options.map((o) => o.name.trim().toLowerCase())).size !== draft.options.length)
     issues.push("选项需要可区分的名称");
-  for (const option of draft.options) {
+  for (const [index, option] of draft.options.entries()) {
+    const label = "第" + (index + 1) + "项";
     for (const fact of option.facts) {
       const page = sources.get(fact.sourceId);
       if (!page || !publicSource(page.url) || !Number.isFinite(Date.parse(page.retrievedAt)))
@@ -277,8 +282,8 @@ export function checkDocument(review: EditorialReview) {
         page?.lookup === "experience" &&
         /开放时间|停止入场|票价|预约规则|入场费|每人\s*\d+/.test(fact.claim)
       )
-        issues.push(option.name + " 规则请引用可靠发布方");
-      verify(option.name, fact.sourceId, fact);
+        issues.push(label + " 规则请引用可靠发布方");
+      verify(label, fact.sourceId, fact);
     }
   }
   // A conclusion may repeat a supported condition. Arrival estimates and preparation

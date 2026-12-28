@@ -108,6 +108,30 @@ function belongs(s: string, name: string, predicate = booked) {
   );
 }
 
+export function bookingParty(evidence: string) {
+  const text = compact(evidence);
+  if (/只有我|仅我|就我一人|只(?:给|为)我|onlyi(?:have|booked)|justforme/iu.test(text))
+    return "仅限本人";
+  if (
+    /我们(?:全员|两人|俩|都)|所有同行者|全员(?:都)?已|(?:everyone|weall)(?:has|have|booked)/iu.test(
+      text,
+    )
+  )
+    return "同行全员";
+}
+
+// Only a coordinated list can share a reservation verb. A separate action
+// following a conjunction does not name another reservation.
+function coordinatedItems(clause: string) {
+  const items = clause.split(/、|以及|和|与|及/gu);
+  const action = items.findIndex(
+    (item, i) =>
+      i > 0 &&
+      /(?:会[合面]|汇合|碰面|一起|再去|想去|计划|准备|打算|见面|讨论|商量|同行)/u.test(item),
+  );
+  return action > 0 ? items.slice(0, action) : items;
+}
+
 export function checkCommitments(brief: Brief, statements: string[]) {
   const issues: string[] = [];
   const { original, parts } = clauses(statements);
@@ -133,7 +157,19 @@ export function checkCommitments(brief: Brief, statements: string[]) {
       hypothetical.test(part) ||
       other.test(part) ||
       cancelled(part);
-    if (fixed.reserved && (invalid || !booked.test(evidence) || !belongs(part, name)))
+    if (fixed.reserved && bookingParty(part) !== bookingParty(evidence))
+      issues.push(fixed.id + " 不得省略或改变预约适用人");
+    const items = coordinatedItems(part);
+    const related = brief.fixed.filter((f) => f.reserved && part.includes(compact(f.name)));
+    const coordinated =
+      items.length > 1 &&
+      related.length === items.length &&
+      related.some((f) => belongs(part, compact(f.name))) &&
+      items.every((clause) => related.some((f) => clause.includes(compact(f.name))));
+    if (
+      fixed.reserved &&
+      (invalid || !booked.test(evidence) || (!belongs(part, name) && !coordinated))
+    )
       issues.push(fixed.id + " 缺少本人对该项目已预约的明确依据");
     if (!fixed.reserved && (invalid || !belongs(part, name, required) || !required.test(evidence)))
       issues.push(fixed.id + " 缺少必须保留的明确依据");
@@ -193,6 +229,41 @@ export function checkCommitments(brief: Brief, statements: string[]) {
       }
     }
     checkSchedule(fixed, effective, issues);
+  }
+  // Account for bookings outside the requested itinerary without making them activities.
+  if (brief.request === "question" || brief.request === "comparison") {
+    if (brief.fixed.length) issues.push("答疑与比较时已有安排仅作判断依据");
+    return [...new Set(issues)];
+  }
+  const privateBookings = (brief.needs ?? [])
+    .filter((n) => ["background", "excluded"].includes(n.task))
+    .map((n) => compact(n.quote))
+    .filter((s) => original.includes(s) && booked.test(s));
+  for (const excerpt of privateBookings) {
+    for (const [i, part] of parts.entries()) {
+      if ((excerpt.includes(part.text) || part.text.includes(excerpt)) && booked.test(part.text))
+        covered.add(i);
+    }
+  }
+  for (const i of covered) {
+    const part = parts[i]?.text;
+    if (!part || !booked.test(part)) continue;
+    const items = coordinatedItems(part);
+    if (
+      brief.fixed.some(
+        (f) =>
+          part.includes(compact(f.name)) && !items.some((item) => item.includes(compact(f.name))),
+      )
+    )
+      continue;
+    if (items.length < 2) continue;
+    const accounted = items.map(
+      (item) =>
+        brief.fixed.some((f) => item.includes(compact(f.name))) ||
+        privateBookings.some((excerpt) => excerpt.includes(item) || item.includes(excerpt)),
+    );
+    if (accounted.some(Boolean) && !accounted.every(Boolean))
+      issues.push("并列的已订事项须逐项核对，不得合并或遗漏");
   }
   // A repair must not make an explicit booking disappear by returning fixed: [].
   for (const [i, { text }] of parts.entries()) {

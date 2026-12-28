@@ -8,6 +8,8 @@ import {
   type EditorialReview,
   type Review,
 } from "./contract.ts";
+import { bookingParty } from "./commitments.ts";
+import { safeText } from "./research.ts";
 import { checkDocument } from "./validate.ts";
 
 export const resultSchema = outcomeSchema(
@@ -40,9 +42,13 @@ export function assemble(review: Review, example = false): Guide {
     })),
     arrangements: draft.arrangements.map(({ fixedId, announcement, pending, ...a }) => {
       const req = brief.fixed.find((item) => item.id === fixedId);
+      const party = req?.reserved && bookingParty(req.evidence);
+      const retained =
+        (party ? "预约范围为" + party + "。" : "") +
+        (req?.entryTime ? "保留入场时刻 " + req.entryTime + "。" : "");
       return {
         ...a,
-        ...(req?.entryTime ? { idea: "保留入场时刻 " + req.entryTime + "。" + a.idea } : {}),
+        ...(retained ? { idea: retained + a.idea } : {}),
         ...(pending ? { idea: "确认后再考虑 · " + pending + "　" + a.idea } : {}),
         ...(announcement
           ? {
@@ -261,7 +267,14 @@ export function renderGuide(guide: Guide) {
   return lines.join("\n").trimEnd() + "\n";
 }
 
-export function needsRevision(issues: string[]) {
+export function needsRevision(diagnostics: string[]) {
+  const issues = [
+    ...new Set(
+      diagnostics.map((issue) =>
+        safeText(issue) ? issue : "部分内容可能含私人信息，请去除后重试。",
+      ),
+    ),
+  ];
   return outcome({
     summary: "有些安排还无法核实，未写入指南。请更正以下信息后重试。",
     items: issues.map((text) => ({ label: "待修订", text })),

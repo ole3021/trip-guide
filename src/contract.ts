@@ -9,7 +9,53 @@ const minutes = z.int().min(0).max(1440);
 const date = z.iso.date();
 const mode = z.enum(["day", "area", "free"]);
 
+export const requestIndex = z
+  .array(
+    z.strictObject({
+      id,
+      quote: text.describe("原输入或附件的一段连续原文"),
+      open: z.boolean().describe("尚未决定且不同方向会实质影响交付的委托"),
+    }),
+  )
+  .min(1)
+  .refine((rows) => new Set(rows.map((r) => r.id)).size === rows.length, "每项委托需要独立标识");
+
+export const choiceSchema = z.strictObject({
+  question: text.max(100),
+  options: z
+    .array(text.max(120))
+    .min(2)
+    .max(4)
+    .refine((items) => new Set(items).size === items.length, "给出不同的取舍"),
+});
+
+export const needsSchema = z
+  .array(
+    z.strictObject({
+      id,
+      actor: text.describe("受影响的人和适用范围，不写身份信息"),
+      origin: z.enum(["prompt", "notes", "clarify", "decide", "refine"]),
+      quote: text.describe("从 origin 逐字摘取连续原话，选项序号取用户回答"),
+      task: z.enum([
+        "experience",
+        "answer",
+        "fixed",
+        "support",
+        "constraint",
+        "background",
+        "excluded",
+      ]),
+      expectation: text.describe("当前有效决定与完成条件，结合当时展示的选项解释序号和组合"),
+      choice: choiceSchema.optional(),
+      fixedId: id.optional(),
+      query: text.max(160).optional().describe("改变此项取舍的一条公开查询，无需检索时省略"),
+    }),
+  )
+  .min(1);
+export type Need = z.infer<typeof needsSchema>[number];
+
 export const briefSchema = z.strictObject({
+  needs: needsSchema.optional(),
   purpose: text,
   flexible: text,
   mode,
@@ -28,7 +74,7 @@ export const briefSchema = z.strictObject({
   ),
   limits: z.array(
     z.strictObject({
-      date: date.optional().describe("有日历时按日期，无日期时省略并应用于每一组"),
+      date: date.optional().describe("有日历时按日期，无日期时省略并应用于整段推荐"),
       available: window.optional(),
       maxMinutes: minutes
         .min(1)

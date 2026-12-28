@@ -160,12 +160,42 @@ try {
     ],
     groups: [{ id: "west", title: "湖岸", advice: "任选", pool: ["walk"], selected: ["walk"] }],
   };
+  const intent = (quote, origin = "prompt") => [
+    {
+      id: "photo",
+      actor: "本人",
+      task: "experience",
+      origin,
+      quote,
+      expectation: "拍摄湖面倒影",
+    },
+  ];
+  const indexed = (quote, id = "photo") => [{ id, quote, open: false }];
+  const approved = {
+    checks: [
+      {
+        id: "photo",
+        outcome: "fulfilled",
+        evidence: [{ target: "arrangement-walk", quote: "拍倒影" }],
+      },
+    ],
+    issues: [],
+  };
   for (const scenario of ["file", "prompt", "rejected", "booking"]) {
     const interactive = scenario === "file";
-    const orient = { summary: "想去水边", scenes: [], firstChoice: "湖岸", tradeoff: "人多" };
-    if (interactive) orient.question = "保留水边摄影吗？";
+    const orient = {
+      requests: indexed(interactive ? "杭州拍一段水边的倒影" : "杭州水边"),
+      summary: "想去水边",
+      scenes: [],
+      firstChoice: "湖岸",
+      tradeoff: "人多",
+    };
+    if (interactive)
+      orient.choices = [{ question: "保留水边摄影吗？", options: ["倒影为主", "沿岸街景"] }];
     const brief = {
       purpose: "拍水面",
+      request: "guide",
+      needs: interactive ? intent("杭州拍一段水边的倒影", "notes") : intent("杭州水边"),
       flexible: "独自散步",
       mode: "free",
       dates: [],
@@ -199,7 +229,7 @@ try {
     if (scenario === "rejected") {
       const invalid = { ...draft, title: "保证有票" };
       replies.push(invalid, invalid);
-    } else replies.push(draft);
+    } else replies.push(draft, approved);
 
     const start = await run(
       "main",
@@ -249,19 +279,34 @@ try {
     assert.equal(replies.length, 0);
     console.log("Completed", start.runId, interactive ? "file, question and repair" : "prompt");
   }
-  assert.equal(requests.length, 19);
+  assert.equal(requests.length, 21);
   assert.ok(requests[0].includes("想在杭州拍一段"));
   assert.ok(requests[1].includes("保留拍摄"));
   assert.ok(requests[4].includes("只走路，不乘船"));
   assert.ok(requests[5].includes("首选重复或跨组"));
+  for (const i of [4, 5, 6]) {
+    assert.match(requests[i], /倒影为主/);
+    assert.match(requests[i], /沿岸街景/);
+    assert.match(requests[i], /需要另付费坐船吗/);
+    assert.match(requests[i], /只走路，不乘船/);
+  }
+  assert.doesNotMatch(requests[6], /首选重复或跨组|拍摄湖面倒影/);
   assert.ok(requests.every((body) => !body.includes("PRIVATE-123")));
   assert.deepEqual((await manage("show")).preferences, []);
   const photoRun = async (prompt) => {
     const start = requests.length;
     replies.push(
-      { summary: "水边摄影", scenes: [], firstChoice: "西湖", tradeoff: "人多" },
+      {
+        requests: indexed("摄影"),
+        summary: "水边摄影",
+        scenes: [],
+        firstChoice: "西湖",
+        tradeoff: "人多",
+      },
       {
         purpose: "水边摄影",
+        request: "guide",
+        needs: intent("摄影"),
         flexible: "湖边散步",
         mode: "free",
         dates: [],
@@ -272,6 +317,7 @@ try {
       },
       { primary: "沿湖走", comparisons: [] },
       draft,
+      approved,
     );
     const { outcome } = (await run("main", "--prompt", prompt)).result;
     assert.equal(outcome.value.data.status, "saved");
@@ -281,7 +327,7 @@ try {
         /个人偏好|摄影机位 取景限制|explicit|marker|PRIVATE/,
       );
     assert.equal(replies.length, 0);
-    assert.equal(requests.length - start, 4);
+    assert.equal(requests.length - start, 5);
     return requests.slice(start);
   };
   await photoRun("以后摄影都优先讲机位。去杭州。订单号 PRIVATE");
@@ -295,7 +341,7 @@ try {
   const used = await photoRun("杭州湖边摄影");
   assert.deepEqual(
     used.map((s) => s.includes("摄影机位 取景限制")),
-    [false, false, true, true],
+    [false, false, true, true, false],
   );
   assert.ok(used.every((s) => !/explicit|用户画像|marker|PRIVATE/.test(s)));
   const skipped = await photoRun("/private 杭州湖边摄影。以后喝茶优先安静。");
@@ -305,11 +351,35 @@ try {
   assert.deepEqual((await manage("forget quiet")).preferences, []);
   assert.equal((await manage("disable")).enabled, false);
   assert.deepEqual(await manage("clear"), { enabled: false, preferences: [] });
-  assert.equal(requests.length, 31);
+  assert.equal(requests.length, 36);
   replies.push(
-    { summary: "比较两种走法", scenes: [], firstChoice: "步道", tradeoff: "稍远" },
+    {
+      requests: indexed("青湾步道和老街只做比较", "compare"),
+      summary: "比较两种走法",
+      scenes: [],
+      firstChoice: "步道",
+      tradeoff: "稍远",
+    },
     {
       purpose: "只要比较",
+      needs: [
+        {
+          id: "compare",
+          actor: "本人",
+          task: "answer",
+          origin: "prompt",
+          quote: "青湾步道和老街只做比较",
+          expectation: "比较步道与老街",
+        },
+        {
+          id: "stay",
+          actor: "本人",
+          task: "background",
+          origin: "prompt",
+          quote: "酒店已经订好了",
+          expectation: "不用推荐",
+        },
+      ],
       flexible: "走法",
       request: "comparison",
       mode: "area",
@@ -331,13 +401,217 @@ try {
       next: "行前确认通行情况",
     },
   );
-  const compared = (await run("main", "--prompt", "青湾步道和老街只做比较")).result.outcome;
+  replies.push({
+    checks: [
+      {
+        id: "compare",
+        outcome: "fulfilled",
+        evidence: [
+          { target: "option-1", quote: "容易停留" },
+          { target: "option-2", quote: "走得更远" },
+        ],
+      },
+      { id: "stay", outcome: "respected", evidence: [] },
+    ],
+    issues: [],
+  });
+  const compared = (await run("main", "--prompt", "酒店已经订好了。青湾步道和老街只做比较")).result
+    .outcome;
   assert.equal(compared.value.data.status, "saved");
   assert.equal(compared.files.length, 1);
   assert.match(await readFile(compared.files[0].path, "utf8"), /老街.*步道/s);
-  assert.equal(requests.length, 35);
+  assert.doesNotMatch(await readFile(compared.files[0].path, "utf8"), /酒店|needs|evidence/);
+  assert.equal(requests.length, 41);
+  for (const pass of [true, false]) {
+    const start = requests.length;
+    const reject = { checks: [], issues: ["缺少明确的倒影体验，内部检查"] };
+    replies.push(
+      {
+        requests: indexed("拍倒影"),
+        summary: "杭州水边",
+        firstChoice: "岸边",
+        tradeoff: "人多",
+        scenes: [],
+      },
+      {
+        purpose: "拍倒影",
+        flexible: "无",
+        request: "guide",
+        mode: "free",
+        dates: [],
+        fixed: [],
+        limits: [],
+        needs: intent("拍倒影"),
+        overview: "杭州时令",
+        focus: ["杭州水面", "湖岸开放"],
+      },
+      { primary: "在岸边看倒影", comparisons: [] },
+      { ...draft, activities: [{ ...draft.activities[0], how: "随便走走" }] },
+      reject,
+      draft,
+      pass ? approved : reject,
+    );
+    const { outcome } = (await run("main", "--prompt", "杭州水边拍倒影，不用再问")).result;
+    assert.equal(outcome.value.data.status, pass ? "saved" : "needs_revision");
+    assert.equal(outcome.files.length, pass ? 2 : 0);
+    assert.equal(requests.length - start, 7);
+    assert.match(requests[start + 5], /缺少明确的倒影体验/);
+    assert.doesNotMatch(requests[start + 6], /缺少明确的倒影体验|随便走走/);
+    assert.doesNotMatch(JSON.stringify(outcome.value), /内部检查/);
+    for (const file of outcome.files)
+      assert.doesNotMatch(
+        await readFile(file.path, "utf8"),
+        /内部检查|不用再问|evidence|expectation/,
+      );
+  }
+  assert.equal(requests.length, 55);
+  // The planner can refine one choice without replacing the other. A reviewer
+  // cannot accept the old draft by omitting the second assignment from its report.
+  const open = [
+    { ...intent("水边摄影")[0], choice: { question: "想拍什么？", options: ["倒影", "行人"] } },
+    {
+      ...intent("晚餐")[0],
+      id: "meal",
+      expectation: "选用餐方式",
+      choice: { question: "偏向哪类晚餐？", options: ["小吃", "家常菜"] },
+    },
+  ];
+  const both = {
+    needs: open,
+    purpose: "湖边摄影和晚餐",
+    request: "guide",
+    flexible: "不排时间",
+    mode: "free",
+    dates: [],
+    fixed: [],
+    limits: [],
+    overview: "湖边",
+    focus: ["湖岸风光", "晚餐选择"],
+  };
+  const selected = [
+    ...intent("1A", "decide"),
+    { ...intent("2B", "decide")[0], id: "meal", expectation: "家常菜晚餐" },
+  ];
+  const full = structuredClone(draft);
+  full.activities.push({
+    ...draft.activities[0],
+    id: "food",
+    name: "家常菜晚餐",
+    summary: "晚饭坐下来慢慢吃。",
+    why: "收镜后歇脚",
+    how: "选一道时蔬配清蒸鱼",
+    features: ["food"],
+    notes: [{ label: "口味", body: "酱汁另放" }],
+  });
+  full.arrangements.push({
+    ...draft.arrangements[0],
+    id: "eat",
+    activityId: "food",
+    idea: "在湖边吃家常菜",
+  });
+  full.groups[0].pool.push("eat");
+  full.groups[0].selected.push("eat");
+  replies.push(
+    {
+      requests: open.map(({ id, quote }) => ({ id, quote, open: true })),
+      summary: "散步和吃饭",
+      scenes: [],
+      firstChoice: "湖边",
+      tradeoff: "宜早到",
+    },
+    both,
+    {
+      primary: "湖边散步",
+      comparisons: [],
+      choices: [{ need: "photo", question: "选什么画面？", options: ["A. 拍倒影", "B. 拍行人"] }],
+    },
+    { ...both, needs: selected.slice(0, 1) },
+    { ...both, needs: selected },
+    draft,
+    approved,
+    full,
+    {
+      checks: [
+        ...approved.checks,
+        {
+          id: "meal",
+          outcome: "fulfilled",
+          evidence: [{ target: "arrangement-eat", quote: "家常菜晚餐" }],
+        },
+      ],
+      issues: [],
+    },
+  );
+  const multiple = await run("main", "--prompt", "杭州水边摄影和晚餐");
+  const pending = (await cli("state", multiple.runId)).result.snapshot.state.questions;
+  assert.equal(pending.length, 1);
+  assert.match(pending[0].question.context, /1A · 拍倒影/);
+  assert.match(pending[0].question.context, /2B · 家常菜/);
+  await cli("answer", pending[0].questionId, "--text", "1A 和 2B");
+  const result = (await cli("wait", multiple.runId)).result.outcome;
+  assert.equal(result.value.data.status, "saved", JSON.stringify(result.value));
+  const guide = JSON.parse(
+    await readFile(result.files.find((f) => f.path.endsWith(".json")).path, "utf8"),
+  );
+  assert.deepEqual(guide.groups[0].selected, ["walk", "eat"]);
+  assert.match(requests[59], /meal.*仍需保留/);
+  assert.match(requests[62], /meal.*需要逐项复核|需求与复核条目数量不符/);
+  assert.doesNotMatch(JSON.stringify(guide), /1A 和 2B|expectation|requests|reviewer|origin/);
+  assert.equal(replies.length, 0);
+  assert.equal(requests.length, 64);
+
+  // Only the outstanding choice is asked again. Withdrawing it leaves the other one intact.
+  replies.push(
+    {
+      requests: open.map(({ id, quote }) => ({ id, quote, open: true })),
+      summary: "拍照和吃饭",
+      scenes: [],
+      firstChoice: "水边",
+      tradeoff: "留出用餐时间",
+    },
+    both,
+    { primary: "走到湖边", comparisons: [] },
+    { ...both, needs: [selected[0], open[1]] },
+    {
+      ...both,
+      purpose: "水边拍倒影",
+      focus: ["湖面倒影", "湖岸开放"],
+      needs: [
+        selected[0],
+        {
+          ...selected[1],
+          task: "excluded",
+          origin: "refine",
+          quote: "晚餐我自理",
+          expectation: "不安排用餐",
+        },
+      ],
+    },
+    draft,
+    {
+      checks: [...approved.checks, { id: "meal", outcome: "respected", evidence: [] }],
+      issues: [],
+    },
+  );
+  const partial = await run("main", "--prompt", "杭州水边摄影和晚餐");
+  const questions = async () => (await cli("state", partial.runId)).result.snapshot.state.questions;
+  await cli("answer", (await questions())[0].questionId, "--text", "先选1A");
+  await cli("wait", partial.runId);
+  const more = await questions();
+  assert.equal(more.length, 1);
+  assert.match(more[0].question.context, /家常菜/);
+  assert.doesNotMatch(more[0].question.context, /拍什么|倒影/);
+  await cli("answer", more[0].questionId, "--text", "晚餐我自理");
+  const limited = (await cli("wait", partial.runId)).result.outcome;
+  assert.equal(limited.value.data.status, "saved", JSON.stringify(limited.value));
+  assert.match(requests.at(-1), /晚餐我自理/);
+  assert.match(requests.at(-1), /先选1A/);
+  for (const { path } of limited.files)
+    assert.doesNotMatch(await readFile(path, "utf8"), /家常菜|晚餐我自理/);
+  assert.equal(replies.length, 0);
+  assert.equal(requests.length, 71);
   console.log(
-    "Verified three sample Runs, eight main Runs, preference controls and 35 scripted replies.",
+    "Verified three sample Runs, twelve main Runs, preference controls and 71 scripted replies.",
   );
 } finally {
   server.close();
