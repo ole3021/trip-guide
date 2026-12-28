@@ -463,3 +463,26 @@ test("transient provider failures stay internal while trip-specific gaps remain 
   assert.deepEqual(guide.gaps, r.research.gaps);
   assert.doesNotMatch(JSON.stringify(guide), /timed_out|diagnostics/);
 });
+
+test("an exact table row can sit between numbers without joining or truncating them", () => {
+  const { r, venue } = fixture();
+  const quote = "02-07 | 08:15 | 57\n02-08 | 08:30 | 61";
+  venue.text += "\n02-06 | 08:10 | 53\n" + quote + "\n02-09 | 09:00 | 62";
+  const fact = {
+    kind: "historical" as const,
+    sourceId: venue.id,
+    claim: "表格中有两天的历史记录",
+    quote,
+  };
+  r.draft.activities[0]!.facts.push(fact);
+  assert.deepEqual(checkGuide(r), []);
+  for (const wrong of [
+    quote.slice(1),
+    quote.slice(0, -1),
+    quote.replace("57", "59"),
+    quote.replace("\n", ""),
+  ]) {
+    fact.quote = wrong;
+    assert.match(checkGuide(r).join(" "), /引文与原文不符/);
+  }
+});

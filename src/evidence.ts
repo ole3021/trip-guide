@@ -1,5 +1,7 @@
 import type { Review, Page } from "./contract.ts";
-const normal = (s: string) => s.replace(/\s+/gu, "");
+// Collapsing whitespace must not turn the last number of one row and the
+// first number of the next into a single value.
+const normal = (s: string) => s.replace(/\s+/gu, " ").replace(/(?<!\d) | (?!\d)/gu, "");
 type Arrangement = Review["draft"]["arrangements"][number];
 type Window = NonNullable<Arrangement["session"]>;
 
