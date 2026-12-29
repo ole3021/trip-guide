@@ -110,6 +110,11 @@ test("automatic sharing is configured locally and never sends private material o
     edit({ intro: "我的邮箱 someone@example.org" }),
     edit({ intro: "Guest name: Alice Example" }),
     edit({ intro: "入住人李某" }),
+    edit({ intro: "旅客：陈明" }),
+    edit({ intro: "乘客：陈明" }),
+    edit({ intro: "Passenger: Alice" }),
+    edit({ intro: "WeChat: example123" }),
+    edit({ intro: "护照 AB1234567" }),
     edit({ intro: "Booking reference ABCD" }),
     edit({ intro: "word".repeat(150000) }),
     edit({

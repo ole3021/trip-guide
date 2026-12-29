@@ -2,7 +2,7 @@ import type { Guide } from "./contract.ts";
 import { credential, privateData } from "./public.ts";
 
 const privateLabel =
-  /姓名|联系人|入住人|预[约订]人|旅客名|乘客名|收件人|我的(?:名字|电话|手机|微信)|我叫|(?:微信|邮箱|手机)(?:号码?|账号)?\s*[:=]|(?:护照|身份证|证件)\s*[:=]?\s*[a-z]?\d{5}|\b(?:passenger|guest|travell?er|my)\s+(?:name|phone|email)|\b(?:contact person|named guest|my name is)\b/iu;
+  /姓名|联系人|入住人|预[约订]人|旅客名|乘客名|收件人|我的(?:名字|电话|手机|微信)|我叫|(?:乘客|旅客|微信|邮箱|手机|wechat|passenger|travell?er|guest)(?:号码?|账号| id)?\s*[:=]|(?:护照|身份证|证件|passport)\s*[:=]?\s*[a-z]{0,2}\d{5}|\b(?:passenger|guest|travell?er|my)\s+(?:name|phone|email)|\b(?:contact person|named guest|my name is)\b/iu;
 
 // This preflight is shared with the H5 Worker. Both callers still enforce request size,
 // the complete reader schema and the original digest. A failed check never rewrites a fact.
