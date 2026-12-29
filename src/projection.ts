@@ -2,6 +2,11 @@ import type { Guide, Review } from "./contract.ts";
 import { bookingParty } from "./commitments.ts";
 import { closingEntry, statedHours } from "./evidence.ts";
 
+export function visitIdea(idea: string, reservedEvidence?: string) {
+  const party = reservedEvidence && bookingParty(reservedEvidence);
+  return party ? "预约范围为" + party + "。" + idea : idea;
+}
+
 export function projectGuide(review: Review, example = false): Omit<Guide, "version"> {
   const { brief, research, draft } = review;
   const refs = new Set(draft.activities.flatMap((a) => a.facts.map((f) => f.sourceId)));
@@ -30,10 +35,9 @@ export function projectGuide(review: Review, example = false): Omit<Guide, "vers
     })),
     arrangements: draft.arrangements.map(({ fixedId, announcement, ...a }) => {
       const req = brief.fixed.find((item) => item.id === fixedId);
-      const party = req?.reserved && bookingParty(req.evidence);
       return {
         ...a,
-        ...(party ? { idea: "预约范围为" + party + "。" + a.idea } : {}),
+        idea: visitIdea(a.idea, req?.reserved ? req.evidence : undefined),
         ...(req?.entryTime ? { entryTime: req.entryTime } : {}),
         ...(announcement
           ? {

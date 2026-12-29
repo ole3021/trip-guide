@@ -1,7 +1,15 @@
+import { z } from "zod";
+
+const hostname = z.hostname();
+
 export const credential =
-  /(?:订单(?:号|编号|凭证|ID)?|(?:酒店|机票|车票)?(?:确认|预订|预定|预[约約]|订票|订座|订房|预留|取票|取件|核销|入住|验票|支付|付款|登机|票据)(?:编?号|代码|凭证|码|ID)|票号|验证码|PNR|(?:booking|order|confirmation|reservation|ticket)[_ -]*(?:id|ref(?:erence)?|number|no\.?|code|#)|record locator)/iu;
+  /(?:订单\s*(?:号码?|编号|凭证|ID|(?=[是为:：=#"'“(（a-z\d]))|(?:酒店|机票|车票)?(?:确认|预订|预定|预[约約]|订票|订座|订房|预留|取票|取件|核销|入住|验票|支付|付款|登机|票据)\s*(?:编?号码?|代码|凭证|码|ID)|票号|验证码|护照\s*号码?|PNR|(?:booking|order|confirmation|reservation|ticket|passport)[_ -]*(?:id|ref(?:erence)?(?:[_ -]+number)?\.?|number|no(?![a-z])\.?|code|#)|record locator)/iu;
 export const privateData =
-  /(?:订单(?:号|编号)?|证件号码?|护照号|家庭地址|家庭住址|私人地址|住址|房间号|收件人|预订编号|预约(?:编号|码|号)|订单凭证|身份证号|取票码|付款码|密钥|密码|酒店房号|居住地址|订单ID|验证码|家住|我家在|住在.{0,30}(?:室|号楼|单元)|小区.{0,12}[幢栋室]|\d+栋\d+室|(?:booking|order|confirmation) (?:id|ref|number|#)|home address|password|authorization|bearer |api[_ -]?key|access[_-]?token|sk-[\w-]{8,}|[\w.+-]+@[\w.-]+\.\w+|1[3-9]\d[ -]?\d{4}[ -]?\d{4}|\d{15,}|\+\d[\d -]{8,})/iu;
+  /(?:证件号码?|护照号|家庭地址|家庭住址|私人地址|住址|房间号|收件人|预订编号|预约(?:编号|码|号)|订单凭证|身份证号|取票码|付款码|密钥|密码|酒店房号|居住地址|订单ID|验证码|家住|我家在|住在.{0,30}(?:室|号楼|单元)|小区.{0,12}[幢栋室]|\d+栋\d+室|(?:booking|order|confirmation) (?:id|ref|number|#)|home address|password|authorization|bearer |api[_ -]?key|access[_-]?token|sk-[\w-]{8,}|[\w.+-]+@[\w.-]+\.\w+|1[3-9]\d[ -]?\d{4}[ -]?\d{4}|\d{15,}|\+\d[\d -]{8,})/iu;
+
+// Match normalized traveler and messaging labels before sharing or requesting research.
+export const privateLabel =
+  /姓名|联系人|入住人|预[约订]人|旅客名|乘客名|收件人|我的(?:名字|电话|手机|微信)|我叫|(?:乘客|旅客|微信|邮箱|手机|wechat|passenger|travell?er|guest)(?:号码?|账号| id)?\s*[:=]|(?:护照|身份证|证件|passport)\s*[:=]?\s*[a-z]{0,2}\d{5}|\b(?:passenger|guest|travell?er|my)\s+(?:name|phone|email)|\b(?:contact person|named guest|my name is)\b/iu;
 
 export function safeText(value: string) {
   return (
@@ -20,8 +28,9 @@ export function publicSource(url: string) {
   const u = new URL(url);
   if (!/^https?:$/.test(u.protocol) || u.username || u.password || u.port || u.hash) return false;
   if (
-    !/^[a-z\d.-]+\.[a-z]{2,}$/i.test(u.hostname) ||
-    /\.(local|internal|localhost)$/i.test(u.hostname)
+    !hostname.safeParse(u.hostname).success ||
+    !/\.(?:[a-z]{2,}|xn--[a-z\d-]+)$/i.test(u.hostname) ||
+    /(?:^|\.)(localhost|local|lan|internal|localdomain|home\.arpa|onion|invalid)$/i.test(u.hostname)
   )
     return false;
   if (

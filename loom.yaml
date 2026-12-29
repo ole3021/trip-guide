@@ -6,7 +6,7 @@ requireWorkDir: true
 entries:
   main:
     name: Plan a trip
-    description: Describe a trip or supply text or Markdown notes. Uses a model and public web research.
+    description: Plan with a model and public research. With online sharing enabled, anyone with the link can view the guide. Start with /private to skip sharing.
     entry: ./main.ts
   sample:
     name: Explore Suzhou offline
@@ -16,3 +16,7 @@ entries:
     name: Manage local preferences
     description: Inspect or change optional learning across trips. Off by default. No model required.
     entry: ./preferences.ts
+  online:
+    name: Manage online guides
+    description: Enable automatic sharing with anyone holding the link, publish, update or delete a guide.
+    entry: ./online.ts

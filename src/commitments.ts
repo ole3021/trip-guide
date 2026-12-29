@@ -1,11 +1,34 @@
 import type { Brief } from "./contract.ts";
-import { clockText, hasRange } from "./evidence.ts";
+import { clockText, englishClock, hasRange, months } from "./evidence.ts";
 
 type Fixed = Brief["fixed"][number];
+const monthNames = months.map((m) => m.toLowerCase());
+const month = "(" + monthNames.map((m) => m + "|" + m.slice(0, 3) + "\\.?").join("|") + ")";
+const weekdays = "sunday monday tuesday wednesday thursday friday saturday".split(" ");
+const weekdayName = new RegExp("\\b(?:" + weekdays.join("|") + ")\\b", "gu");
+const dayNumber = "(\\d{1,2})(?:st|nd|rd|th)?";
+const namedDate = new RegExp(
+  String.raw`\b(?:${month}\s+${dayNumber}|${dayNumber}\s+${month})\b(?:,?\s+(\d{4})\b)?`,
+  "gu",
+);
+const literal = (s: string) => s.normalize("NFKC").toLowerCase().replace(/\s+/gu, "");
+
+// Recognize dates and AM/PM before whitespace removal loses word boundaries.
+// A comma in a written date is not a break between two booking statements.
 const compact = (s: string) =>
-  s
-    .normalize("NFKC")
-    .toLowerCase()
+  englishClock(s.normalize("NFKC").toLowerCase())
+    .replace(namedDate, (_, monthFirst, dayLast, dayFirst, monthLast, year) => {
+      const name = (monthFirst ?? monthLast).slice(0, 3);
+      const m = monthNames.findIndex((item) => item.startsWith(name)) + 1;
+      return (year ? year + "年" : "") + m + "月" + (dayFirst ?? dayLast) + "日";
+    })
+    .replace(weekdayName, (name) => "周" + "日一二三四五六"[weekdays.indexOf(name)])
+    .replace(/\bday\s+(\d+)\b/gu, "第$1天")
+    .replace(
+      /第([一二三四五六七八九十])[天日]/gu,
+      (_, day) => "第" + ("一二三四五六七八九十".indexOf(day) + 1) + "天",
+    )
+    .replace(/第(\d+)日/gu, "第$1天")
     .replace(/\s+/gu, " ")
     .replace(/(?<!\d)\s+|\s+(?!\d)/gu, "");
 const booked =
@@ -23,7 +46,10 @@ const withdrawal =
 const essential =
   /(?:必须|务必|一定要)(?:保留|参加|参观|去|看|听)|不能错过|非去不可|不可替代|must(?:visit|keep|attend)/iu;
 const changed =
-  /改(?:期|成|为|到|约|签|在)|换(?:成|到)|重新预?[订约]|推迟|提前到|调整至|reschedul|movedto|changedto/iu;
+  /改(?:期|成|为|到|约|签|在)|换(?:成|到)|重新预?[订约]|推迟|提前到|调整至|reschedul|(?:moved|changed)(?:it)?to/iu;
+const cancelIt = /^(?:i|we)(?:have|'ve)?cancel(?:led|ed)it[.!]?$/iu;
+const rescheduleIt =
+  /^(?:i|we)(?:have|'ve)?(?:rescheduled(?:it)?(?:to|for)|(?:moved|changed)(?:it)?to)/iu;
 
 function cancelled(part: string) {
   return (
@@ -57,14 +83,22 @@ function schedule(s: string) {
     const day = /(?<!\d)(\d{1,2})[日号]/u.exec(s);
     if (day) dates.push("-" + day[1]!.padStart(2, "0"));
   }
+  const ordinal = /第(\d+)天/u.exec(s)?.[0];
+  const weekday = /(?:周|星期)([日天一二三四五六])/u.exec(s)?.[1];
   const text = clockText(s);
   const times = text.match(/(?<!\d)(?:[01]\d|2[0-3]):[0-5]\d(?!\d)/gu) ?? [];
-  return { dates, times, text };
+  return { dates, times, text: s, ordinal, weekday };
 }
 
-function checkSchedule(f: Fixed, statement: string, issues: string[]) {
-  const { dates, times, text } = schedule(statement);
-  const weekday = /(?:周|星期)([日天一二三四五六])/u.exec(statement)?.[1];
+function checkSchedule(
+  f: Fixed,
+  slot: ReturnType<typeof schedule>,
+  calendar: string[],
+  issues: string[],
+) {
+  const { dates, times, text, ordinal, weekday } = slot;
+  const day = f.date ? calendar.indexOf(f.date) + 1 : f.day;
+  if (ordinal && ordinal !== "第" + day + "天") issues.push(f.id + " 第几天与原话不符或缺失");
   if (
     dates.some((date) => !f.date?.endsWith(date)) ||
     (weekday &&
@@ -72,13 +106,12 @@ function checkSchedule(f: Fixed, statement: string, issues: string[]) {
         new Date(f.date).getUTCDay() !== "日一二三四五六".indexOf(weekday.replace("天", "日"))))
   )
     issues.push(f.id + " 日期缺失或与用户原话不符");
-  if (f.date && !dates.length && !weekday && /(?:另一天|日期未定|没定日期)/u.test(statement))
+  if (f.date && !dates.length && !weekday && /(?:另一天|日期未定|没定日期)/u.test(text))
     issues.push(f.id + " 日期未定");
   const start = f.window?.start ?? f.entryTime;
   if (
     start &&
-    ((/上午|早上/u.test(statement) && start >= "12:00") ||
-      (/下午|晚上/u.test(statement) && start < "12:00"))
+    ((/上午|早上/u.test(text) && start >= "12:00") || (/下午|晚上/u.test(text) && start < "12:00"))
   )
     issues.push(f.id + " 入场时刻与原话不符");
   if (f.window && f.window.start >= f.window.end) issues.push(f.id + " 时段无效");
@@ -103,7 +136,7 @@ function belongs(s: string, name: string, predicate = booked) {
       ? s.slice(at + name.length, verb.index)
       : s.slice(verb.index + verb[0].length, at);
   return !middle.replace(
-    /\s|周[日天一二三四五六]|上午|下午|中午|晚上|早上|今天|明天|后天|入场|入馆|[年月日号点分时半\d:./~～–—-]|的|在|了|好|妥|门?票|预[订约]|已经?|这次|参加|参观|去|看|听|项目|体验|安排|一下|the|visit|本人|我们|我|[《》「」()“”]|(?:for|at|the|tickets?|have|has|is|am|pm)/giu,
+    /\s|第\d+天|周[日天一二三四五六]|上午|下午|中午|晚上|早上|今天|明天|后天|入场|入馆|[年月日号点分时半\d:./~～–—-]|的|在|了|好|妥|门?票|预[订约]|已经?|这次|参加|参观|去|看|听|项目|体验|安排|一下|the|visit|本人|我们|我|[《》「」()“”]|(?:for|at|the|tickets?|have|has|is|am|pm)/giu,
     "",
   );
 }
@@ -132,10 +165,16 @@ function coordinatedItems(clause: string) {
   return action > 0 ? items.slice(0, action) : items;
 }
 
+const timingOnly =
+  /^(?=.*(?:\d|(?:周|星期)[日天一二三四五六]))(?:日期|时间|入场|预约时间|定在|场次|是|为|在|on|at|第\d+天|(?:周|星期)[日天一二三四五六]|上午|下午|晚上|早上|中午|[\d:./年月日号点时分半~～–— -])+(?:进场|入场|入馆|开始)?$/u;
+
 export function checkCommitments(brief: Brief, statements: string[]) {
   const issues: string[] = [];
   const { original, parts } = clauses(statements);
+  const quotes = statements.map(literal);
   const covered = new Set<number>();
+  // A pronoun alone cannot withdraw or reschedule several different bookings.
+  const oneBooking = parts.filter((p) => booked.test(p.text)).length === 1;
   for (const fixed of brief.fixed) {
     const evidence = compact(fixed.evidence);
     const name = compact(fixed.name);
@@ -143,7 +182,9 @@ export function checkCommitments(brief: Brief, statements: string[]) {
     const index = parts.findIndex(
       (p) => p.end > at && p.start < at + evidence.length && p.text.includes(name),
     );
-    if (at < 0) issues.push(fixed.id + " 的依据不在原输入或用户回答中");
+    const quote = literal(fixed.evidence);
+    if (at < 0 || !quotes.some((source) => source.includes(quote)))
+      issues.push(fixed.id + " 的依据不在原输入或用户回答中");
     if (!evidence.includes(name)) issues.push(fixed.id + " 项目名不在用户原句中");
     const part = index >= 0 ? parts[index]!.text : evidence;
     const prior = parts[index - 1];
@@ -184,51 +225,59 @@ export function checkCommitments(brief: Brief, statements: string[]) {
     if (fixed.date && !brief.dates.includes(fixed.date))
       issues.push(fixed.id + " 日期超出旅行范围");
 
-    let effective = part;
-    if (
-      prior &&
-      original.slice(prior.end, parts[index]!.start) === "," &&
-      /^(?:日期|时间|定在|在)?[\d./年月日号:-]+$/u.test(prior.text)
-    )
-      effective = prior.text + " " + effective;
-    for (let i = index + 1; i < parts.length; i++) {
+    // Bind adjacent date-only and time-only fragments to the statement, but
+    // never absorb another activity or cross a sentence or turn boundary.
+    let statement = part;
+    let first = index;
+    let last = index;
+    if (index >= 0) {
+      while (
+        first > 0 &&
+        original.slice(parts[first - 1]!.end, parts[first]!.start) === "," &&
+        timingOnly.test(parts[first - 1]!.text)
+      )
+        statement = parts[--first]!.text + " " + statement;
+      while (
+        last + 1 < parts.length &&
+        original.slice(parts[last]!.end, parts[last + 1]!.start) === "," &&
+        timingOnly.test(parts[last + 1]!.text)
+      )
+        statement += " " + parts[++last]!.text;
+    }
+    const effective = schedule(statement);
+    for (let i = last + 1; i < parts.length; i++) {
       const next = parts[i]!.text;
       if (hypothetical.test(next) || other.test(next)) continue;
       const implicit =
         brief.fixed.length === 1 &&
-        /^(?:我|已|后来|经|刚|现在|还是|这次|它|票|预约|那场|张|个|项|都|把|时间|日期)*(?:取消了?$|撤回$|退票了?$|退订了?$|不去了|放弃了|cancelled|改[为到成期]|推迟|换到)/iu.test(
-          next,
-        );
-      const continuation =
-        index >= 0 &&
-        i === index + 1 &&
-        original.slice(parts[index]!.end, parts[i]!.start) === "," &&
-        /^(?:日期|时间|入场|预约时间|定在|场次|是|为|[: ])*(?:上午|下午|晚上|早上)?\d[\d:./年月日号点时分~～–— -]*(?:进场|入场|入馆|开始)?$/u.test(
-          next,
-        );
-      if (continuation) {
-        effective += " " + next;
-        continue;
-      }
+        ((oneBooking && (cancelIt.test(next) || rescheduleIt.test(next))) ||
+          /^(?:我|已|后来|经|刚|现在|还是|这次|它|票|预约|那场|张|个|项|都|把|时间|日期)*(?:取消了?$|撤回$|退票了?$|退订了?$|不去了|放弃了|cancelled|改签(?:到|至|为)|改[为到成期]|推迟|换到)/iu.test(
+            next,
+          ));
       if (!(next.includes(name) || implicit || /全部取消|都取消|全取消|全部退票/u.test(next)))
         continue;
       if (cancelled(next) || negative.test(next)) {
         issues.push(fixed.id + " 已撤回、更改或否定，按最新回答重核");
       } else if (changed.test(next) || belongs(next, name)) {
         const update = schedule(next);
-        if (!update.dates.length && !update.times.length)
+        const newDate = update.dates.length || update.ordinal || update.weekday;
+        if (!newDate && !update.times.length)
           issues.push(fixed.id + " 变更缺少明确时间，按最新回答重核");
         else {
-          const old = schedule(effective);
-          effective =
-            next +
-            (update.dates.length ? "" : " " + old.dates.join(" ")) +
-            (update.times.length ? "" : " " + old.times.join("-"));
+          if (newDate) {
+            effective.dates = update.dates;
+            effective.weekday = update.weekday;
+            effective.ordinal = update.ordinal;
+          }
+          if (update.times.length) {
+            effective.times = update.times;
+            effective.text = update.text;
+          }
           covered.add(i);
         }
       }
     }
-    checkSchedule(fixed, effective, issues);
+    checkSchedule(fixed, effective, brief.dates, issues);
   }
   // Account for bookings outside the requested itinerary without making them activities.
   if (brief.request === "question" || brief.request === "comparison") {
@@ -284,7 +333,8 @@ export function checkCommitments(brief: Brief, statements: string[]) {
       later.some(
         (p) =>
           (cancelled(p.text) || negative.test(p.text)) &&
-          (/全部取消|都取消|^取消了?$|^已经退票$/u.test(p.text) ||
+          ((oneBooking && booked.test(text) && cancelIt.test(p.text)) ||
+            /全部取消|都取消|^取消了?$|^已经退票$/u.test(p.text) ||
             p.text
               .split(/取消|退票|退订|改期|已|改到|改为|未[约订]/u)
               .some((n) => n.length >= 2 && text.includes(n))),

@@ -14,7 +14,7 @@ const coordinate = z.strictObject({
   lon: z.number().min(-180).max(180),
   // Some OSM object IDs have the same digit pattern as a phone number.
   url: z
-    .httpUrl()
+    .url({ protocol: /^https?$/ })
     .refine(
       (url) =>
         /^https:\/\/www\.openstreetmap\.org\/(?:node|way|relation)\/[1-9]\d{0,13}$/u.test(url) ||

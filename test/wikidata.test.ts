@@ -50,6 +50,9 @@ function service(extra: unknown = entity("Q4", 40, 100)) {
     assert.equal(options.redirect, "error");
     assert.equal(options.credentials, "omit");
     const key = u.searchParams.get("search");
+    if (key === "Example City") {
+      return Response.json({ search: [{ id: "Q2", match: { text: key } }] });
+    }
     if (key) {
       const search =
         key === place.city
@@ -104,6 +107,32 @@ test("public lookups reuse names and choose a single exact Earth landmark near t
   assert.equal(point.coordinates.WGS84.license, "CC0-1.0");
   assert.ok(point.coordinates.GCJ02);
   assert.ok("derived" in point.coordinates.GCJ02);
+});
+
+test("a translated display name keeps the public source spellings for map lookup", async () => {
+  const { request, requests } = service();
+  const source = {
+    ...research,
+    pages: research.pages.map((p) => ({ ...p, text: "Example Bridge, Example City" })),
+  };
+  const translated = {
+    ...place,
+    location: "从 Example Bridge 走到集合位置。",
+    reference: { landmark: "Example Bridge", region: "other" as const },
+  };
+  assert.deepEqual(await wikidataPoints([translated], source, signal, request), {});
+  assert.equal(requests.length, 0);
+  const result = await wikidataPoints(
+    [{ ...translated, city: "Example City" }],
+    source,
+    signal,
+    request,
+  );
+  assert.equal(result.bridge?.preferredSystem, "WGS84");
+  assert.deepEqual(
+    requests.map((r) => r.searchParams.get("search")),
+    ["Example City", "Example Bridge", null],
+  );
 });
 
 test("no public evidence, no lookup, even for a plausible-looking draft", async () => {

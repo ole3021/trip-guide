@@ -11,6 +11,7 @@ import {
 import { choicesFor } from "./guide.ts";
 import { projectGuide } from "./projection.ts";
 import { safeText } from "./public.ts";
+import { automatic, publicationSchema } from "./publication.ts";
 import { checkDocument } from "./validate.ts";
 
 export { choicesFor };
@@ -20,6 +21,7 @@ export const resultSchema = outcomeSchema(
     status: z.enum(["saved", "needs_revision"]),
     issues: z.array(z.string()),
     version: z.string().optional(),
+    publication: publicationSchema.optional(),
   }),
 );
 
@@ -34,8 +36,7 @@ const kinds = { standing: "常规规则", historical: "历史参考", background
 
 export function renderGuide(guide: Guide) {
   const lines = ["# " + guide.title, ""];
-  if (guide.example)
-    lines.push("> 历史模拟。没有实际预订，勿据此判断现在的开放和场次。", "");
+  if (guide.example) lines.push("> 历史模拟。没有实际预订，勿据此判断现在的开放和场次。", "");
   lines.push(
     guide.intro,
     "",
@@ -201,7 +202,10 @@ export function needsRevision(diagnostics: string[]) {
 
 export async function deliver(
   review: EditorialReview,
-  context: Pick<CodeContext, "runId" | "signal"> & { fs: Pick<FileApi, "stat" | "write" | "read"> },
+  context: Pick<CodeContext, "runId" | "signal"> &
+    Partial<Pick<CodeContext, "storage" | "startedAt">> & {
+      fs: Pick<FileApi, "stat" | "write" | "read">;
+    },
   example = false,
 ) {
   const issues = checkDocument(review);
@@ -213,6 +217,7 @@ export async function deliver(
   let version: string;
   if ("decision" in draft) {
     const lines = ["# " + draft.title, "", draft.conclusion, ""];
+    for (const gap of review.research.gaps) lines.push("待核对 · " + gap, "");
     const used = new Set<string>();
     for (const option of draft.options) {
       lines.push("## " + option.name, "", option.tradeoff, "", option.condition, "");
@@ -227,7 +232,10 @@ export async function deliver(
         lines.push("[^" + page.id + "]: <" + page.url + "> · " + page.retrievedAt, "");
     const content = lines.join("\n");
     files.push({ path: root + "guide.md", label: "旅行建议", content });
-    summary = draft.conclusion + " 已保存建议，未生成行程。";
+    summary =
+      draft.conclusion +
+      " 已保存建议，未生成行程。" +
+      (review.research.gaps.length ? "部分资料待确认。" : "");
     version = createHash("sha256").update(content).digest("hex");
   } else {
     const guide = assemble({ ...review, draft }, example);
@@ -259,9 +267,29 @@ export async function deliver(
       throw new Error("交付路径已有不同内容，已保留原文件。请另开一次运行。");
     }
   }
+  const { storage, startedAt } = context;
+  const online =
+    !example && !("decision" in draft) && storage && startedAt
+      ? await automatic(
+          { ...context, storage, startedAt },
+          review.words ?? [],
+          root + "guide.json",
+          version,
+        )
+      : undefined;
+  if (online) {
+    summary += " " + online.summary;
+    if (online.data.status === "failed")
+      summary += " 本地指南已保留，可用 online 的 publish 命令重试。";
+  }
   return outcome({
     summary,
     items: files.map(({ path, label }) => ({ path, label, text: path })),
-    data: { status: "saved" as const, version, issues: [] as string[] },
+    data: {
+      status: "saved" as const,
+      version,
+      issues: [] as string[],
+      ...(online && { publication: online.data }),
+    },
   });
 }

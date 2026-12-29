@@ -140,3 +140,29 @@ test("a second excerpt of the same dated announcement can carry the price", () =
   show.sourceId = "museum";
   assert.match(checkGuide(copy).join(" "), /依据缺失/);
 });
+
+test("public web sources with internationalized domains work in a standalone reader", () => {
+  const guide = assemble(suzhou, true);
+  for (const host of ["博物馆.中国", "xn--fiqs8s.example.xn--fiqs8s"]) {
+    guide.sources[0]!.url = "https://" + host + "/visit";
+    assert.deepEqual(guideSchema.parse(guide), guide);
+  }
+  for (const host of ["localhost", "127.0.0.1", "private.lan", "private.home.arpa", "user@博物馆.中国"]) {
+    guide.sources[0]!.url = "https://" + host + "/visit";
+    assert.equal(guideSchema.safeParse(guide).success, false);
+  }
+});
+
+test("an entirely unverified pool asks for missing conditions without forcing a selection", () => {
+  const guide = assemble(suzhou, true);
+  for (const group of guide.groups) group.selected = [];
+  for (const item of guide.arrangements) {
+    item.pending = "能否满足步行限制尚未核实";
+    item.retained = false;
+    delete item.alternatives;
+    delete item.booking;
+  }
+  const result = guideSchema.safeParse(guide);
+  assert.equal(result.success, false);
+  assert.match(result.error.message, /所有候选.*待核实.*比较/);
+});

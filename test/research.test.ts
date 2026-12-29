@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { publicSource, readRequest, researchTrip } from "../src/research.ts";
+import { clean, publicSource, readRequest, researchTrip, safeText } from "../src/research.ts";
 import { suzhou } from "../src/suzhou.ts";
 
 test("notes alone, combined request and privacy filtering", async () => {
@@ -18,6 +18,64 @@ test("notes alone, combined request and privacy filtering", async () => {
   );
   await assert.rejects(readRequest({}, fs), /描述/);
   await assert.rejects(readRequest({ files: ["/b.pdf"] }, fs), /支持/);
+});
+
+test("booking notes keep the visit but withhold labeled identifiers from prompts and guides", async () => {
+  for (const label of [
+    "Booking reference is AA-789",
+    "Booking ref. AA-789",
+    "预约号码：AA-789",
+    "Reservation number is: AA-789",
+    "Confirmation code: #AA-789",
+    "Ticket no. AA-789",
+    "Order ID is AA-789",
+    "Record locator is AA-789",
+    "Booking reference number: AA-789",
+    "PNR: AA-789",
+    "Passport number: AA-789",
+    "Passport No. AA-789",
+    "护照号码为 AA-789",
+    "订单 AA-789",
+    "订单 ID：AA-789",
+    "订单号码：AA-789",
+    "预约编号是：AA-789",
+  ]) {
+    const line = "Museum 2027-05-12 14:30 " + label;
+    const result = await readRequest(
+      { prompt: line, files: ["/notes.md"] },
+      { async read() { return label + ", Museum 2027-05-12 14:30"; } },
+    );
+    for (const text of [result.prompt, ...result.notes]) {
+      assert.doesNotMatch(text, /AA-789/, label);
+      assert.match(text, /Museum 2027-05-12 14:30/, label);
+    }
+    assert.equal(safeText(line), false, label);
+  }
+  assert.equal(publicSource("https://example.org/passport-number/AA-789"), false);
+});
+
+test("spaced credential numbers are removed without swallowing the next clock or date", () => {
+  for (const text of ["Passport no. AB 123456", "Booking ID: 123 456 789", "订单 ID：AB12345"]) {
+    const result = clean(text + " 2027-05-12 14:30");
+    assert.doesNotMatch(result, /AB|123|456|789/);
+    assert.match(result, /2027-05-12 14:30/);
+    assert.match(clean(text + " 09:30"), /09:30/);
+  }
+});
+
+test("ordinary timing and ticket questions survive privacy filtering", () => {
+  for (const line of [
+    "同一订单中部分观众可办理退票。",
+    "行程有变化，能不能取消订单？",
+    "Can I get a ticket now?",
+    "Can I change my booking now?",
+    "Check the ticket notice before entry",
+    "Arrive early in order not to queue",
+    "Do I need a passport to enter?",
+  ]) {
+    assert.equal(clean(line), line);
+    assert.equal(safeText(line), true);
+  }
 });
 
 test("public links exclude credentials, private addresses and tokens", () => {
@@ -253,4 +311,18 @@ test("reserve first checks for each delegated decision and account for overflow"
     outcome.checks?.filter((c) => c.status === "deferred").map((c) => c.query),
     ["venue 6", "field", "visitor", "extra"],
   );
+});
+
+test("remove traveler and messaging labels before planning and preserve per-trip opt-out", async () => {
+  const { prompt, notes } = await readRequest(
+    { prompt: "/private 旅客姓名：测试甲。杭州散步", files: ["/notes.md"] },
+    {
+      async read() {
+        return "拍照（微信号：example_visitor），Guest Name: Alex Example，护照：Ｅ１２３４５６７８。";
+      },
+    },
+  );
+  assert.match(prompt, /^\/private .*杭州散步/);
+  assert.match(notes[0]!, /拍照/);
+  assert.doesNotMatch(JSON.stringify({ prompt, notes }), /测试甲|visitor|Alex|１２３４５/);
 });

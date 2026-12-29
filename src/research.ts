@@ -1,24 +1,29 @@
 import type { CodeContext, FileApi, LoomInput, StorageApi } from "@intloom/loom-sdk";
-import type { Brief, Research } from "./contract.ts";
+import type { Brief, Page, Research } from "./contract.ts";
 
-import { credential, privateData, publicSource, safeText } from "./public.ts";
+import { credential, privateData, privateLabel, publicSource, safeText } from "./public.ts";
 export { publicSource, safeText } from "./public.ts";
 
 const credentialValue = new RegExp(
-  credential.source + String.raw`\s*(?:是|为|[:：=#])?\s*["'“]?[a-z\d][\w+./=@#-]*["'”]?`,
+  credential.source + String.raw`\s*(?:是|为|is\b)?\s*[:：=]?\s*#?\s*["'“]?[a-z\d][\w+./=@#-]*(?:[ \t]+\d+(?![\w:：./-]))*["'”]?`,
   "giu",
 );
+
+function privateClause(part: string) {
+  const normalized = part.normalize("NFKC");
+  return credential.test(normalized) || privateData.test(normalized) || privateLabel.test(normalized);
+}
 
 export function clean(s: string) {
   const cleaned = s
     .replace(/https?:\/\/[^\s，。；）)]+/giu, "[链接已隐藏]")
     .replace(credentialValue, "[已隐藏私人信息]")
     .replace(/[（(][^()（）\n]*[)）]/gu, (part) =>
-      credential.test(part) || privateData.test(part) ? "（[已隐藏私人信息]）" : part,
+      privateClause(part) ? "（[已隐藏私人信息]）" : part,
     )
     .replace(/[\w.+-]+@[\w.-]+\.\w+|1[3-9]\d[ -]?\d{4}[ -]?\d{4}/gu, "[已隐藏私人信息]")
     .split(/(?<=[，。；,;\n])/u)
-    .map((part) => (credential.test(part) || privateData.test(part) ? "[已隐藏私人信息]" : part))
+    .map((part) => (privateClause(part) ? "[已隐藏私人信息]" : part))
     .join("")
     .trim();
   // Redacting the first sentence must not remove a per-trip opt-out.
@@ -49,31 +54,26 @@ export async function readRequest(input: LoomInput, fs: Pick<FileApi, "read">) {
   return request;
 }
 
+type ResearchContext = Pick<CodeContext, "web" | "signal"> & { storage: Pick<StorageApi, "set"> };
+type Lookup = NonNullable<Page["lookup"]>;
+type Collection<T> = Omit<Research, "pages"> & { pages: T[] };
+export const researchBudget = 20;
+const noPages = "没有可核对的原文，开放、费用、场次和预约规则均待确认";
+const stopSearching = new Set([
+  "not_configured",
+  "budget_exhausted",
+  "quota_exceeded",
+  "rate_limited",
+]);
+
 export async function researchTrip(
   brief: Pick<Brief, "overview" | "focus" | "experience"> & { priority?: string[] },
-  context: Pick<CodeContext, "web" | "signal"> & { storage: Pick<StorageApi, "set"> },
+  context: ResearchContext,
   previous?: Research,
   restart = false,
   reserve = 0,
 ): Promise<Research> {
-  // Both research stages spend a single Run budget, including failed reads and revisions.
-  const limit = 20 - reserve;
-  let requests = previous?.requests ?? 0;
-  const pages = restart ? [] : [...(previous?.pages ?? [])];
-  // Retiring a route must not free its source IDs for reuse on a later lookup.
-  let sequence = previous?.sourceCount ?? previous?.pages.length ?? 0;
-  type Check = NonNullable<Research["checks"]>[number];
-  const checks: Check[] = restart ? [] : [...(previous?.checks ?? [])];
-  const diagnostics = new Set<string>(previous?.diagnostics);
-  const gaps = new Set<string>(restart ? [] : previous?.gaps);
-  const exploring = !previous && brief.focus.length === 0;
-  if (previous?.unavailable)
-    return restart
-      ? { pages: [], requests, gaps: ["检索不可用，新目的地的公开资料待确认"], unavailable: true }
-      : previous;
-  let unavailable = false;
-  type Lookup = NonNullable<Research["pages"][number]["lookup"]>;
-  const topics: { lookup: Lookup; urls: string[]; check: Check }[] = [];
+  const limit = researchBudget - reserve;
   const queries = new Map<string, Lookup>();
   if (!previous || restart) queries.set(brief.overview, "overview");
   const experience = new Set(brief.experience);
@@ -82,25 +82,75 @@ export async function researchTrip(
     experience.delete(query);
   }
   const references = [...new Set(brief.focus)].filter((q) => !experience.has(q) && !queries.has(q));
-  const capacity = Math.floor((limit - requests) / 2);
+  const capacity = Math.floor((limit - (previous?.requests ?? 0)) / 2);
   const slots = Math.max(0, capacity - queries.size - experience.size);
   for (const q of references.slice(0, slots)) queries.set(q, "reference");
   for (const q of experience) if (!queries.has(q)) queries.set(q, "experience");
   for (const q of references.slice(slots)) queries.set(q, "reference");
+  return collectPages(queries, context, previous, {
+    limit,
+    exploring: !previous && brief.focus.length === 0,
+    restart,
+    project: (page) => page,
+  });
+}
+
+// Agents keep only the index, so a follow-up can deduplicate sources without reloading bodies.
+export async function collectPages<T extends Omit<Page, "text">>(
+  queries: ReadonlyMap<string, Lookup>,
+  context: ResearchContext,
+  previous: Collection<T> | undefined,
+  {
+    limit,
+    exploring,
+    restart,
+    project,
+  }: {
+    limit: number;
+    exploring: boolean;
+    restart?: boolean;
+    project: (page: Page, topic: string) => T;
+  },
+): Promise<Collection<T>> {
+  let requests = previous?.requests ?? 0;
+  const capacity = Math.floor((limit - requests) / 2);
+  const pages = restart ? [] : [...(previous?.pages ?? [])];
+  let sequence = previous?.sourceCount ?? previous?.pages.length ?? 0;
+  type Check = NonNullable<Research["checks"]>[number];
+  const checks: Check[] = restart ? [] : [...(previous?.checks ?? [])];
+  const diagnostics = new Set<string>(previous?.diagnostics);
+  const gaps = new Set<string>(restart ? [] : previous?.gaps);
+  let unavailable = previous?.unavailable ?? false;
+  if (unavailable && restart) gaps.add("检索不可用，新目的地的公开资料待确认");
+  const topics: { lookup: Lookup; urls: string[]; check: Check }[] = [];
   let scheduled = 0;
   for (const [query, lookup] of queries) {
     context.signal.throwIfAborted();
+    // Check common full-width spellings before sending the original public name to the provider.
+    const normalized = query.normalize("NFKC");
     if (
-      !safeText(query) ||
-      /[\/<>@]|(?:我(?:的|们|想|已)|帮我|本人|家人|联系人|手机号|电话|邮箱|\b(?:my|our|contact|passport)\b)/iu.test(
-        query,
+      !safeText(normalized) ||
+      privateLabel.test(normalized) ||
+      /[\/<>@\p{Cc}\p{Cf}]|(?:我(?:的|们|想|已)|帮我|本人|家人|联系人|手机号|电话|邮箱|\b(?:my|our|contact|passport)\b)/iu.test(
+        normalized,
       )
     ) {
       diagnostics.add("检索词含链接或疑似个人资料，已跳过");
       continue;
     }
+    // A previously read visitor report must not suppress an independent rule lookup.
+    if (
+      checks.some(
+        (row) =>
+          row.query === query &&
+          pages.some((p) => p.lookup === lookup && row.sourceIds.includes(p.id)),
+      )
+    )
+      continue;
     const check: Check = { query, status: "deferred", sourceIds: [] };
-    checks.push(check);
+    const retry = checks.findIndex((row) => row.query === query && row.status !== "read");
+    if (retry < 0) checks.push(check);
+    else checks[retry] = check;
     if (unavailable) {
       check.status = "unavailable";
       continue;
@@ -113,11 +163,7 @@ export async function researchTrip(
       check.status = "failed";
       if (hits.status === "not_configured") gaps.add("未配置网页检索，仅提供游玩建议。");
       else diagnostics.add("检索未完成 · " + hits.status);
-      if (
-        ["not_configured", "budget_exhausted", "quota_exceeded", "rate_limited"].includes(
-          hits.status,
-        )
-      ) {
+      if (stopSearching.has(hits.status)) {
         unavailable = true;
         check.status = "unavailable";
       }
@@ -156,6 +202,10 @@ export async function researchTrip(
   for (let pass = 0; pass < 2; pass++) {
     for (const { lookup, urls, check } of topics) {
       context.signal.throwIfAborted();
+      if (unavailable) {
+        if (!check.sourceIds.length) check.status = "unavailable";
+        continue;
+      }
       const choices = urls.filter((candidate) => !seen.has(candidate));
       const distinct = choices.find((candidate) => !hosts.has(new URL(candidate).hostname));
       const url = (pass ? distinct : undefined) ?? choices[0];
@@ -164,7 +214,9 @@ export async function researchTrip(
       seen.add(url);
       const page = await context.web.read({ url, maxChars: 5500 });
       if (page.status !== "ok") {
-        check.status = "failed";
+        unavailable = stopSearching.has(page.status);
+        check.status = unavailable ? "unavailable" : "failed";
+        if (page.status === "not_configured") gaps.add("未配置网页检索，仅提供游玩建议。");
         diagnostics.add("页面未能读取 · " + page.status);
         continue;
       }
@@ -177,15 +229,20 @@ export async function researchTrip(
       const id = "s" + ++sequence;
       await context.storage.set("source-" + id, page);
       check.sourceIds.push(id);
-      pages.push({
-        id,
-        lookup,
-        ...(page.publishedAt ? { publishedAt: page.publishedAt } : {}),
-        url: page.url,
-        retrievedAt: page.retrievedAt,
-        truncated: page.truncated,
-        text: page.text,
-      });
+      pages.push(
+        project(
+          {
+            id,
+            lookup,
+            ...(page.publishedAt ? { publishedAt: page.publishedAt } : {}),
+            url: page.url,
+            retrievedAt: page.retrievedAt,
+            truncated: page.truncated,
+            text: page.text,
+          },
+          check.query,
+        ),
+      );
     }
   }
   for (const { urls, check } of topics) {
@@ -194,8 +251,8 @@ export async function researchTrip(
     }
     if (check.sourceIds.length) check.status = "read";
   }
-  if (!pages.length && (!exploring || unavailable))
-    gaps.add("没有可核对的原文，开放、费用、场次和预约规则均待确认");
+  if (pages.length) gaps.delete(noPages);
+  else if (!exploring || unavailable) gaps.add(noPages);
   return {
     pages,
     sourceCount: sequence,

@@ -1,14 +1,32 @@
+import { finding, type Finding } from "./findings.ts";
 import type { Review, Page } from "./contract.ts";
 // Collapsing whitespace must not turn the last number of one row and the
 // first number of the next into a single value.
-const normal = (s: string) => s.replace(/\s+/gu, " ").replace(/(?<!\d) | (?!\d)/gu, "");
+// Keep English word boundaries so "pm on weekends" cannot become "pmonweekends".
+const normal = (s: string) =>
+  s.replace(/\s+/gu, " ").replace(/(?<![a-z\d]) | (?![a-z\d])/giu, "");
 type Arrangement = Review["draft"]["arrangements"][number];
 type Window = NonNullable<Arrangement["session"]>;
 
+// Use the same conversion for user commitments and published schedules.
+// Do it before removing spaces, while English word boundaries are intact.
+export function englishClock(text: string) {
+  return text
+    .replace(/(?<!\d:)\b12(?::00)?\s*(noon|midnight)\b/giu, (_, label) =>
+      label.toLowerCase() === "noon" ? "12:00" : "00:00",
+    )
+    .replace(
+      /(?<!\d:)\b(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*([ap])\.?\s*m\b\.?/giu,
+      (_, hour, minute, period) => {
+        const h = (Number(hour) % 12) + (period.toLowerCase() === "p" ? 12 : 0);
+        return String(h).padStart(2, "0") + ":" + (minute ?? "00");
+      },
+    );
+}
+
 // Compare translated times without changing the excerpt stored for source verification.
 export function clockText(text: string) {
-  return text
-    .replaceAll("：", ":")
+  return englishClock(text.replaceAll("：", ":"))
     .replace(
       /(?:下午|晚上|中午)(\d{1,2}):/gu,
       (_, hour) => (Number(hour) < 12 ? Number(hour) + 12 : hour) + ":",
@@ -23,14 +41,10 @@ export function clockText(text: string) {
         ":" +
         (half ? "30" : (m ?? "00").padStart(2, "0")),
     )
-    .replace(/\b(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*(am|pm)\b/gi, (_, hour, minute, period) => {
-      const h = (Number(hour) % 12) + (period.toLowerCase() === "pm" ? 12 : 0);
-      return String(h).padStart(2, "0") + ":" + (minute ?? "00");
-    })
     .replace(/(?<!\d)(\d):/g, "0$1:");
 }
 
-const months =
+export const months =
   "January February March April May June July August September October November December".split(
     " ",
   );
@@ -42,7 +56,15 @@ const writtenMonths = "一 二 三 四 五 六 七 八 九 十 十一 十二".sp
 function unsupportedNumbers(claim: string, quote: string) {
   const clock = clockText(quote);
   const missing: number[] = [];
-  const remainder = claim
+  const normalized = clockText(claim);
+  // Do not splice times from two distinct sessions into one opening interval.
+  if (clock.match(clockRange)) {
+    for (const range of normalized.match(clockRange) ?? []) {
+      const [start, end] = range.match(/\d\d:\d\d/gu)!;
+      if (!hasRange(clock, { start: start!, end: end! })) missing.push(...numbers(range));
+    }
+  }
+  const remainder = normalized
     .replace(
       /(?<!\d)(\d{1,2})月(\d{1,2})(?:日?[-–—至到](\d{1,2}))?日/gu,
       (date, month, day, end) => {
@@ -84,9 +106,10 @@ function unsupportedNumbers(claim: string, quote: string) {
 
 export function hasRange(quote: string, window: Window) {
   const times = clockText(quote);
-  return new RegExp(`(?<!\\d)${window.start}\\s*(?:[-–—~～到至]|to)\\s*${window.end}(?!\\d)`).test(
-    times,
-  );
+  return new RegExp(
+    `(?<!\\d)${window.start}\\s*(?:[-–—~～到至]|to)\\s*${window.end}(?!\\d)`,
+    "i",
+  ).test(times);
 }
 
 // Match one date or a complete range, including a second date without a repeated year.
@@ -109,28 +132,42 @@ export function coversDates({ quote, first, last }: NonNullable<Arrangement["ann
 
 const numbers = (s: string) => (s.match(/\d+(?:\.\d+)?/gu) ?? []).map(Number);
 
-export function verifier(sources: Map<string, Page>, issues: string[]) {
+const optional = /无需预约|免预约|不用预约|不需要预约|no reservation (?:required|needed)/iu;
+const mandatory =
+  /(?:必须|须|需|实行|仅限|只接受)(?:提前|实名制?|分时段|网上|线上|预约制){0,3}预约|reservations? (?:are )?required/iu;
+
+export function reservationRule(value: string) {
+  if (/是否|能否|待核|未确认|[?？]|whether/iu.test(value)) return;
+  if (optional.test(value)) return "optional";
+  if (mandatory.test(value)) return "mandatory";
+}
+
+export function verifier(sources: Map<string, Page>, issues: Finding[]) {
   return function verify(
     id: string,
     sourceId: string,
     { quote, claim }: { quote: string; claim?: string },
   ) {
     const page = sources.get(sourceId);
+    const evidenceIssue = (rule: string, reason: string) =>
+      issues.push(
+        finding(rule, id + " " + reason, [id, sourceId], { sourceId, sourceFound: !!page }),
+      );
     const excerpt = normal(quote);
     const body = page && normal(page.text);
     const at = body?.indexOf(excerpt) ?? -1;
     if (
       at < 0 ||
       (/^\d/.test(excerpt) && /\d/.test(body?.[at - 1] ?? "")) ||
-      (/\d$/.test(excerpt) && /\d/.test(body?.[at + excerpt.length] ?? ""))
+      (/\d$/.test(excerpt) && /\d/.test(body?.[at + excerpt.length] ?? "")) ||
+      (/(?<!\d)(?:1[0-2]|0?[1-9])(?::[0-5]\d)?$/u.test(excerpt) &&
+        /^\s*(?:[ap]\.?\s*m(?:\.|\b)|noon|midnight)/iu.test(body?.slice(at + excerpt.length) ?? ""))
     )
-      issues.push(
-        id + " 的依据缺失或引文与原文不符，请复核 " + sourceId + " 的引用，无法支持就删去相关细节",
+      evidenceIssue(
+        page ? "quote_mismatch" : "missing_source",
+        "的依据缺失或引文与原文不符，请复核 " + sourceId + " 的引用，无法支持就删去相关细节",
       );
     if (!claim) return;
-    const optional = /无需预约|免预约|不用预约|不需要预约|no reservation (?:required|needed)/iu;
-    const mandatory =
-      /(?:必须|须|需|实行|仅限|只接受)(?:提前|实名制?|分时段|网上|线上|预约制){0,3}预约|reservations? (?:are )?required/iu;
     if (
       (optional.test(claim) && mandatory.test(quote) && !optional.test(quote)) ||
       (mandatory.test(claim) &&
@@ -138,24 +175,23 @@ export function verifier(sources: Map<string, Page>, issues: string[]) {
         optional.test(quote) &&
         !mandatory.test(quote.replace(optional, "")))
     )
-      issues.push(id + " 预约要求与引文含义相反");
+      evidenceIssue("reservation_claim", "预约要求与引文含义相反");
     const cutoff = closingEntry(claim);
-    if (cutoff && closingEntry(quote) !== cutoff) issues.push(id + " 停止入场时刻与引文不符");
+    if (cutoff && closingEntry(quote) !== cutoff)
+      evidenceIssue("closing_entry_claim", "停止入场时刻与引文不符");
     if (/免费|免票|free admission/iu.test(claim) && !/免费|免票|free admission/iu.test(quote))
-      issues.push(id + " 免费信息缺少对应依据");
+      evidenceIssue("free_admission_claim", "免费信息缺少对应依据");
     if (/(?:并非|不可|不能|不支持|未提供|不允许|不提供|no |not )$/iu.test(body?.slice(0, at) ?? ""))
-      issues.push(id + " 引文遗漏前置否定条件");
+      evidenceIssue("omitted_negation", "引文遗漏前置否定条件");
     const missing = unsupportedNumbers(claim, quote);
     if (missing.length || !pricesMatch(claim, quote))
-      issues.push(
-        id +
-          " 声称的数字未见本条引文，核对 " +
-          sourceId +
-          " 的数值、单位与时间，推断另写为建议或删去",
+      evidenceIssue(
+        "numeric_claim",
+        "声称的数字未见本条引文，核对 " + sourceId + " 的数值、单位与时间，推断另写为建议或删去",
       );
     for (const title of claim.match(/《[^》]+》/gu) ?? []) {
       if (!quote.includes(title))
-        issues.push(id + " 篇目未见本条引文，请保留原文名称或省去未经证实的译名");
+        evidenceIssue("program_claim", "篇目未见本条引文，请保留原文名称或省去未经证实的译名");
     }
   };
 }
