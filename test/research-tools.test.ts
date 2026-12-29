@@ -249,3 +249,22 @@ test("missing bodies cannot support a citation or block a new lookup of the same
   await assert.rejects(f.search("repair", query("B")));
   assert.equal(f.calls.length, 6);
 });
+
+test("agent research never sends or indexes labeled traveler and messaging details", async () => {
+  const f = fixture();
+  const result = await f.search(
+    "plan",
+    query("杭州旅客姓名：测试甲 的计划"),
+    query("杭州 微信号：example_visitor"),
+    query("Suzhou Guest Name: Alex Example"),
+    query("ＷｅＣｈａｔ ＩＤ：example_visitor"),
+    query("护照：Ｅ１２３４５６７８"),
+  );
+  assert.deepEqual(f.calls, []);
+  assert.equal(result.requests, 0);
+  assert.deepEqual(result.checks, []);
+  assert.match(result.diagnostics.join(" "), /已跳过/);
+  assert.doesNotMatch(JSON.stringify([...f.data.values()]), /测试甲|visitor|Alex|１２３４５/);
+  await f.search("plan", query("杭州湖边摄影"));
+  assert.equal(f.calls[0], "杭州湖边摄影");
+});

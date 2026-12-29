@@ -312,3 +312,17 @@ test("reserve first checks for each delegated decision and account for overflow"
     ["venue 6", "field", "visitor", "extra"],
   );
 });
+
+test("remove traveler and messaging labels before planning and preserve per-trip opt-out", async () => {
+  const { prompt, notes } = await readRequest(
+    { prompt: "/private 旅客姓名：测试甲。杭州散步", files: ["/notes.md"] },
+    {
+      async read() {
+        return "拍照（微信号：example_visitor），Guest Name: Alex Example，护照：Ｅ１２３４５６７８。";
+      },
+    },
+  );
+  assert.match(prompt, /^\/private .*杭州散步/);
+  assert.match(notes[0]!, /拍照/);
+  assert.doesNotMatch(JSON.stringify({ prompt, notes }), /测试甲|visitor|Alex|１２３４５/);
+});

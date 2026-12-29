@@ -1,7 +1,7 @@
 import type { CodeContext, FileApi, LoomInput, StorageApi } from "@intloom/loom-sdk";
 import type { Brief, Page, Research } from "./contract.ts";
 
-import { credential, privateData, publicSource, safeText } from "./public.ts";
+import { credential, privateData, privateLabel, publicSource, safeText } from "./public.ts";
 export { publicSource, safeText } from "./public.ts";
 
 const credentialValue = new RegExp(
@@ -9,16 +9,21 @@ const credentialValue = new RegExp(
   "giu",
 );
 
+function privateClause(part: string) {
+  const normalized = part.normalize("NFKC");
+  return credential.test(normalized) || privateData.test(normalized) || privateLabel.test(normalized);
+}
+
 export function clean(s: string) {
   const cleaned = s
     .replace(/https?:\/\/[^\s，。；）)]+/giu, "[链接已隐藏]")
     .replace(credentialValue, "[已隐藏私人信息]")
     .replace(/[（(][^()（）\n]*[)）]/gu, (part) =>
-      credential.test(part) || privateData.test(part) ? "（[已隐藏私人信息]）" : part,
+      privateClause(part) ? "（[已隐藏私人信息]）" : part,
     )
     .replace(/[\w.+-]+@[\w.-]+\.\w+|1[3-9]\d[ -]?\d{4}[ -]?\d{4}/gu, "[已隐藏私人信息]")
     .split(/(?<=[，。；,;\n])/u)
-    .map((part) => (credential.test(part) || privateData.test(part) ? "[已隐藏私人信息]" : part))
+    .map((part) => (privateClause(part) ? "[已隐藏私人信息]" : part))
     .join("")
     .trim();
   // Redacting the first sentence must not remove a per-trip opt-out.
@@ -125,6 +130,7 @@ export async function collectPages<T extends Omit<Page, "text">>(
     const normalized = query.normalize("NFKC");
     if (
       !safeText(normalized) ||
+      privateLabel.test(normalized) ||
       /[\/<>@\p{Cc}\p{Cf}]|(?:我(?:的|们|想|已)|帮我|本人|家人|联系人|手机号|电话|邮箱|\b(?:my|our|contact|passport)\b)/iu.test(
         normalized,
       )
