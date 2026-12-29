@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { onlineCheck } from "./online.mjs";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
@@ -45,6 +46,10 @@ const requests = [];
 const server = createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += chunk;
+  if (req.url === "/api/trips") {
+    res.writeHead(503, { "Retry-After": "60" });
+    return res.end();
+  }
   requests.push(body);
   const reply = replies.shift();
   res.writeHead(reply ? 200 : 400, { "content-type": "application/json" });
@@ -679,6 +684,7 @@ try {
       issues: [],
     },
   );
+  const verifyPublication = await onlineCheck(run, cli, server.address().port);
   const undated = (
     await run("main", "--prompt", "两天水边摄影，日期未定，每天最多45分钟，按天列出，不用再问。")
   ).result.outcome;
@@ -686,6 +692,7 @@ try {
   const days = JSON.parse(
     await readFile(undated.files.find((file) => file.path.endsWith(".json")).path, "utf8"),
   );
+  await verifyPublication(undated, limited);
   assert.equal(days.mode, "day");
   assert.equal(days.groups.length, 2);
   assert.ok(days.groups.every((g) => !g.date));

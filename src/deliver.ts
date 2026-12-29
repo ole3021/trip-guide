@@ -11,6 +11,7 @@ import {
 import { choicesFor } from "./guide.ts";
 import { projectGuide } from "./projection.ts";
 import { safeText } from "./public.ts";
+import { automatic, publicationSchema } from "./publication.ts";
 import { checkDocument } from "./validate.ts";
 
 export { choicesFor };
@@ -20,6 +21,7 @@ export const resultSchema = outcomeSchema(
     status: z.enum(["saved", "needs_revision"]),
     issues: z.array(z.string()),
     version: z.string().optional(),
+    publication: publicationSchema.optional(),
   }),
 );
 
@@ -201,7 +203,10 @@ export function needsRevision(diagnostics: string[]) {
 
 export async function deliver(
   review: EditorialReview,
-  context: Pick<CodeContext, "runId" | "signal"> & { fs: Pick<FileApi, "stat" | "write" | "read"> },
+  context: Pick<CodeContext, "runId" | "signal"> &
+    Partial<Pick<CodeContext, "storage" | "startedAt">> & {
+      fs: Pick<FileApi, "stat" | "write" | "read">;
+    },
   example = false,
 ) {
   const issues = checkDocument(review);
@@ -259,9 +264,29 @@ export async function deliver(
       throw new Error("交付路径已有不同内容，已保留原文件。请另开一次运行。");
     }
   }
+  const { storage, startedAt } = context;
+  const online =
+    !example && !("decision" in draft) && storage && startedAt
+      ? await automatic(
+          { ...context, storage, startedAt },
+          review.words ?? [],
+          root + "guide.json",
+          version,
+        )
+      : undefined;
+  if (online) {
+    summary += " " + online.summary;
+    if (online.data.status === "failed")
+      summary += " 本地指南已保留，可用 online 的 publish 命令重试。";
+  }
   return outcome({
     summary,
     items: files.map(({ path, label }) => ({ path, label, text: path })),
-    data: { status: "saved" as const, version, issues: [] as string[] },
+    data: {
+      status: "saved" as const,
+      version,
+      issues: [] as string[],
+      ...(online && { publication: online.data }),
+    },
   });
 }

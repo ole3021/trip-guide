@@ -82,6 +82,34 @@ The ten supported topics cover a relaxed pace, local dishes, exhibition guides, 
 
 The local Loom Store is shared across working directories for the same local build path and data directory. It does not identify individual travelers. It retains choice codes, evidence categories, dates and short markers for duplicate and stale updates. A relevant public topic may reach the configured model and public search provider. Clearing choices affects future Runs. It cannot retract earlier provider requests, delete Run history or alter saved guides. On a shared computer, keep learning off or use separate data directories.
 
+## Share a guide online
+
+Online sharing starts **off**. To publish automatically, choose **Manage online guides** once and supply the HTTPS origin of a Trip Guide H5 service you trust. Replace the example origin below. The optional time zone should match your destination.
+
+```sh
+intloom run ./dist --work-dir . --entry online --prompt 'enable https://guides.example.org Asia/Shanghai'
+intloom run ./dist --work-dir . --entry main --prompt '杭州湖边摄影两天，日期未定。'
+```
+
+**Anyone with the link can view the entire guide**, including alternatives, dates, retained visits, place details, map credits and sources. Avoid identifying details in your request. Filtering can miss personal information in ordinary text. For a sensitive trip, start the prompt with `/private` to skip automatic sharing and preference learning. You can inspect the files before using `publish` manually.
+
+A full guide is saved to disk first. Publication sends the checked version 3 data and optional time zone. The receipt gives the link, expiration and a local management reference equal to the original Run ID. A failed upload leaves both files available. The historical sample and answers without an itinerary always stay local.
+
+Use `--entry online` for the commands below. Replace `RUN_ID` with the original ID. Add the indicated file with `--file`.
+
+| Prompt | File | Effect |
+| --- | --- | --- |
+| `show` | — | Inspect the sharing configuration. |
+| `show RUN_ID` | — | Read the last local receipt. |
+| `publish` | `./trip-guide-RUN_ID/guide.json` | Publish, retry with the original file, or obtain a new link after expiry if the dates still qualify. For a moved file use `publish RUN_ID`. |
+| `update RUN_ID` | A new, valid `guide.json` | Replace the guide at the same link, keeping its expiry. Use `/private` when generating the revision to avoid creating another link. |
+| `delete RUN_ID` | — | Remove the online guide. Previously cached or downloaded copies can remain readable. |
+| `disable` | — | Stop future automatic publishing and keep management access to existing links. |
+
+The service retains a dated trip for seven full days after the last travel date. Undated trips expire 30 days after publication. The maximum lifetime is 90 days. If no time zone is specified, the service uses Asia/Shanghai for guides with only mainland map points and UTC otherwise. Run `enable` again before planning a trip in a different time zone.
+
+Keep your Intloom data directory private. Management credentials stay in the local Loom Store and are needed to change or remove a guide. Use the same build path and data directory for management. The sharing setting applies across working directories for this build. Stop sharing on a shared machine.
+
 ## Read the result
 
 Open the result in `trip-guide-<run-id>/` under the working directory. If you only asked for a comparison or a specific answer, read **guide.md**. If every suggested activity depends on an unverified condition, the Run asks for more information. You can request a comparison instead. When a constraint rules out every workable plan, the same file explains why and what would have to change. These answers have no itinerary to load into a map.
@@ -97,6 +125,6 @@ Look for short labels such as 看展 (exhibition) or 品茶 (tea) beside each su
 
 Firsthand reports and local guides help identify where to stand, what to notice and when an experience is worth the trip. Look at the cited sources for the conditions that affect your choice. An activity marked 确认后再考虑 stays in the activity pool until you can check an important condition. It is left out of the suggested route and direct replacements.
 
-If public web access is unavailable, expect explicit gaps. A page can establish a published rule or event. Check live availability, weather and closures directly with the venue. Timing and walking estimates are approximate. Trip Guide does not publish files, make or cancel bookings, track visits or adjust the schedule while you travel.
+If public web access is unavailable, expect explicit gaps. A page can establish a published rule or event. Check live availability, weather and closures directly with the venue. Timing and walking estimates are approximate. Trip Guide does not make or cancel bookings, track visits or adjust the schedule while you travel.
 
 Check the outcome and the paths it lists. If checks still fail after revision, the result lists outstanding issues and withholds the guide. A failed write can leave a readable Markdown file. Repeating a Run creates a separate directory. Resuming an interrupted delivery preserves existing files and stops if their contents have changed.

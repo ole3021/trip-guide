@@ -21,7 +21,7 @@ bun run check
 ./node_modules/.bin/intloom run ./dist --entry sample --work-dir .
 ```
 
-The check runs TypeScript, unit tests, Loom inspection and compilation, a CLI test and the static reader export. It uses temporary Kernel data and a loopback server for scripted model replies. It exercises all three entries, opt-in, topic isolation and per-trip skipping, a restart while awaiting an answer, revised choices, recovery from invalid drafts and refusing to deliver a fabricated booking. Every guide returned by the CLI is parsed from disk and rendered again. Its version must match the receipt and its Markdown must match the delivered file. The tests use no live model or web credentials.
+The check runs TypeScript, unit tests, Loom inspection and compilation, a CLI test and the static reader export. It uses temporary Kernel data and a loopback server for scripted model replies. It exercises all four entries, opt-in, topic isolation and per-trip skipping, a restart while awaiting an answer, revised choices, recovery from invalid drafts and refusing to deliver a fabricated booking. Every guide returned by the CLI is parsed from disk and rendered again. Its version must match the receipt and its Markdown must match the delivered file. The tests use no live model or web credentials.
 
 ## Current intent and optional learning
 
@@ -52,6 +52,34 @@ Only retained activities belong in `fixed`. Background reservations can constrai
 ## Answer or guide
 
 The intent Agent records whether the user wants a guide, a comparison or an answer to a specific question. A full guide requires a feasible default choice. A comparison, an answer or an explanation of infeasibility uses the internal decision schema, emits a single `guide.md` and returns `saved` with a digest of that file. There is no empty or placeholder reader package. Consumers should inspect the delivered items before looking for `guide.json`. Both paths check public content and evidence before writing. Unresolved checks return `needs_revision`.
+
+## Online publication
+
+The `online` entry manages a trusted service origin in the local Loom Store. A configured service applies only to Runs started after enablement. The entry description, enablement result and successful publication receipt state the visibility of a shared link. The offline sample, text-only answers, rejected drafts and Runs whose prompt or answer starts with `/private` bypass automatic publishing.
+
+After local delivery, `src/publication.ts` re-reads the saved file, validates the public projection and compares the digest against the exact version delivered by this Run. The private brief, notes, source excerpts, preferences and answers never enter the request envelope. The shared `src/publication-check.ts` preflight checks field sizes, normalized identity and contact patterns and decoded URLs. Suspicious content blocks the upload rather than changing a fact in the itinerary. These checks do not reliably identify unlabeled names or all private information. Inputs over 2 MiB and encoded requests over 512 KiB are rejected.
+
+The client uses the following operations on the configured origin. Only loopback tests may use plain HTTP at `127.0.0.1`. Requests omit cookies and reject redirects.
+
+| Method and path | Request | Receipt |
+| --- | --- | --- |
+| `POST /api/trips` | `{guide,timeZone?}` with the original JSON key order and a random 256-bit private `Idempotency-Key` | Trip ID, same-origin URL, schema version, creation, update and expiry times, and a management token |
+| `PUT /api/trips/:id` | Same body and a bearer token bound to the original service | Same trip ID and URL, expiration no later than the original |
+| `DELETE /api/trips/:id` | Bearer token | HTTP 204 |
+
+The Loom Store holds a separate record for each original Run. Before POST it stores the secret idempotency key. On acknowledgement it replaces the pending record with the management credential and receipt. A lost response or failed local write can be retried using the same file. A definitive 422 rejection permits a correction. The request deadline is 4.5 seconds per attempt, with at most one immediate retry for network failures, rate limiting or temporary server errors. Longer Retry-After windows require manual retry. A delete replaces credentials with a local deletion marker. The Store is local data, without additional encryption by this Loom. Avoid concurrent management of the same reference because the Store lacks atomic compare-and-swap.
+
+The `main` result keeps `data.status` equal to `saved` on publication failure. When publishing is attempted, inspect `data.publication.status` for `published` or `failed`. The local reference, link and expiry may appear in Run history. Neither the token nor the idempotency key belongs in an outcome, a source file, a command-line argument or a delivered guide. The management entry uses `data.status` for link operations. Its `show RUN_ID` command reads the local receipt without checking the service.
+
+### Verify against H5
+
+The default `bun run check` simulates an unavailable publication endpoint in the real Kernel. Unit tests check retry identity, privacy, deletion, token handling and failed storage. To exercise a running local H5 Worker, start it on a loopback port with an isolated test KV namespace and run the following after building the Loom.
+
+```sh
+TRIP_GUIDE_TEST_ORIGIN=http://127.0.0.1:8787 bun run test:kernel
+```
+
+This test uses a temporary Kernel data directory and scripted model replies. It publishes an undated guide, compares the HTTP payload to the delivered file, checks the reader route, restarts the Kernel, retrieves the receipt, retries, updates with a second delivery and confirms deletion. The test accepts a loopback origin only. It does not measure propagation time between Cloudflare locations.
 
 ## Reader handoff
 
@@ -162,7 +190,7 @@ The optional `places[].point` holds the matched `landmark`, `precision: "area"`,
 
 - For mainland landmarks with only WGS84, [gcoord](https://github.com/hujiulong/gcoord) supplies a local approximate GCJ02 display pair. It inherits the original source credits and includes `derived: { from: "WGS84", method: "gcoord@1.0.8" }`. It has no independent provider verification.
 - A supplied pair takes precedence. There is no inverse conversion, cross-record merge or coordinate averaging. Bounds and coarse checks reject impossible values, identical pairs, pairs at least 1.5 km apart and mainland pairs over 250 m from the expected conversion. These thresholds screen errors and do not guarantee accuracy.
-- The Loom produces a local data package only. Map rendering, provider authorization and public deployment are separate concerns.
+- The Loom produces a local data package and can publish it to a configured service. Map rendering and provider authorization remain separate concerns.
 
 ### Facts, time and checks
 
