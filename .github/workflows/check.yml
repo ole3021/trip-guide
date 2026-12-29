@@ -49,3 +49,4 @@ jobs:
           echo '{"private":true}' > package.json
           npm install --ignore-scripts --no-save --no-audit --no-fund "$RUNNER_TEMP"/archives/intloom-{cli,compiler,kernel,loom-sdk}-0.9.0.tgz ./ole3021-trip-guide-0.1.0.tgz
           PATH="$consumer/node_modules/.bin:$PATH" node "$GITHUB_WORKSPACE/guide/test/kernel.mjs" "$consumer/node_modules/@ole3021/trip-guide"
+          node "$GITHUB_WORKSPACE/guide/test/tools.mjs" "$consumer/node_modules/@ole3021/trip-guide"

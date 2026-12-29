@@ -8,7 +8,17 @@ import { assemble } from "../src/deliver.ts";
 import { suzhou } from "../src/suzhou.ts";
 
 function need(id: string, quote: string, task: Need["task"] = "experience"): Need {
-  return { id, actor: "同行两人", origin: "prompt", task, quote, expectation: "内部的验收目标" };
+  const decision =
+    task === "constraint" || task === "excluded" || task === "background" ? task : "confirmed";
+  return {
+    id,
+    actor: "同行两人",
+    origin: "prompt",
+    task,
+    decision,
+    quote,
+    expectation: "内部的验收目标",
+  };
 }
 const trip = {
   prompt: "想拍照，也想认真选晚餐。酒店已订。",
@@ -25,7 +35,7 @@ test("a single question presents independently selectable experiences without a 
   ];
   assert.equal(choiceSchema.safeParse({ ...options[0], options: ["一种", "一种"] }).success, false);
   const selected = question({ primary: "甲", comparisons: ["乙"], choices: [options[0]!] }, [
-    { ...dinner, choice: options[1]! },
+    { ...dinner, decision: "unresolved", choice: options[1]! },
   ])!;
   assert.match(selected.context, /热闹排档[\s\S]*安静小馆/);
   assert.match(selected.context, /金色天际线[\s\S]*市井街巷/);
@@ -41,8 +51,10 @@ test("a single question presents independently selectable experiences without a 
   assert.match(checkNeeds(revised, trip).join(), /依据/);
   const input = JSON.parse(auditInput(decision, { ...suzhou, brief }));
   assert.deepEqual(input.trip.decide, decision.decide);
-  assert.equal(JSON.stringify(input).includes("内部的验收目标"), false);
-  assert.equal(input.brief, undefined);
+  assert.deepEqual(input.brief.needs, brief.needs);
+  assert.equal(input.trip.requests, undefined);
+  assert.ok(input.sources.every((p: { summary: string }) => p.summary && !("text" in p)));
+  assert.equal(JSON.stringify(input).includes(suzhou.research.pages[0]!.text), false);
   assert.equal(input.reader.schemaVersion, 3);
 });
 
@@ -215,8 +227,8 @@ test("one clarification does not silently settle the other choices or allow a la
   const pending = {
     ...brief,
     needs: [
-      { ...photo, choice: a },
-      { ...dinner, choice: b },
+      { ...photo, decision: "unresolved" as const, choice: a },
+      { ...dinner, decision: "unresolved" as const, choice: b },
     ],
   };
   assert.deepEqual(checkNeeds(pending, current), []);
@@ -238,7 +250,7 @@ test("one clarification does not silently settle the other choices or allow a la
     ...brief,
     needs: [
       { ...photo, origin: "decide" as const, quote: "拍湖边" },
-      { ...dinner, task: "excluded" as const, origin: "decide" as const, quote: "晚餐自理" },
+      { ...need("dinner", "晚餐自理", "excluded"), origin: "decide" as const },
     ],
   };
   assert.deepEqual(checkNeeds(revised, reply, pending), []);

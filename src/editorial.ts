@@ -1,3 +1,4 @@
+import { reporter, type Finding } from "./findings.ts";
 import { closingEntry, pricesMatch } from "./evidence.ts";
 import type { Feature, Review } from "./contract.ts";
 
@@ -28,7 +29,8 @@ const declinedFee =
   /(?:不(?:用|想|要|必|谈|在意|关心|考虑|需要)|别|省略|忽略|无需).{0,10}(?:价格|省钱|比价|低消|收费|费用|续水|便宜|预算)|(?:价格|费用).{0,5}(?:无所谓|不重要|不用)/iu;
 
 export function reviewAdvice({ brief, draft, topics = [], notes = [], words = [] }: Review) {
-  const issues: string[] = [];
+  const issues: Finding[] = [];
+  const issue = reporter(issues);
   const current = [...notes, ...words].join("\n");
   // A model-written brief cannot supply evidence for an unasked extra.
   const clauses = current.split(/[。！？，；,;\n]/u).reverse();
@@ -64,14 +66,14 @@ export function reviewAdvice({ brief, draft, topics = [], notes = [], words = []
   const inspect = (id: string, parts: string[], proof: string, tea = false) => {
     for (const sentence of parts.flatMap((s) => s.split(/[。！\n]/u))) {
       if (refill.test(sentence) && !wantsRefill)
-        issues.push(id + " 没有关注续杯的依据，请删除相关提醒或提问");
+        issue("refill_intent", id + " 没有关注续杯的依据，请删除相关提醒或提问", [id]);
       if (minimum.test(sentence) && !minimum.test(proof) && !wantsCost)
-        issues.push(id + " 无需例行比价，删除与本次目标无关的低消问题");
+        issue("minimum_intent", id + " 无需例行比价，删除与本次目标无关的低消问题", [id]);
       if (
         tea &&
         ((savings.test(sentence) && !wantsSavings) || (sharedBill.test(sentence) && !wantsCost))
       )
-        issues.push(id + " 无需例行比价或拼单，保留影响本次体验的提示");
+        issue("shared_price_intent", id + " 无需例行比价或拼单，保留影响本次体验的提示", [id]);
       if (prices.test(sentence)) {
         const budgets = clauses.filter((c) => /预算|上限|控制在|不超过|以内|budget/iu.test(c));
         const budget =
@@ -81,17 +83,18 @@ export function reviewAdvice({ brief, draft, topics = [], notes = [], words = []
             sentence.replace(/块钱|rmb/giu, "元"),
             budgets.join("。").replace(/块钱|rmb/giu, "元"),
           );
-        if (!budget) issues.push(id + " 具体价格须移到有当期依据的公告中");
+        if (!budget) issue("dated_price", id + " 具体价格须移到有当期依据的公告中", [id]);
       }
       if (
         /《[^》]+》/.test(sentence) &&
         /上演|演出|唱段|讲的是|曲目|剧目|弹词|听《|书目/.test(sentence)
       )
-        issues.push(id + " 演出篇目须移到有当期依据的公告中");
+        issue("dated_program", id + " 演出篇目须移到有当期依据的公告中", [id]);
       for (const part of sentence.split(/[，,；;？?]/u)) {
         if (tentative.test(part)) continue;
         for (const claim of part.match(services) ?? []) {
-          if (!proof.includes(claim)) issues.push(id + " 服务未经证实，删除或改问场地方是否提供");
+          if (!proof.includes(claim))
+            issue("unsupported_service", id + " 服务未经证实，删除或改问场地方是否提供", [id]);
         }
       }
     }
@@ -117,12 +120,15 @@ export function reviewAdvice({ brief, draft, topics = [], notes = [], words = []
         const excerpt = fact.quote.replace(/\s+/gu, "");
         return !notices.some((d) => d.quote.replace(/\s+/gu, "").includes(excerpt));
       });
-      if (!independent) issues.push(a.id + " 当期篇目不能作为其他活动的依据，请提供独立的常规资料");
+      if (!independent)
+        issue("notice_as_rule", a.id + " 当期篇目不能作为其他活动的依据，请提供独立的常规资料", [
+          a.id,
+        ]);
     }
     for (const part of reusable.flatMap((value) => value.split(/[。；，,;\n]/u))) {
       const cutoff = closingEntry(part);
       if (cutoff && !a.facts.some((f) => f.kind === "standing" && closingEntry(f.quote) === cutoff))
-        issues.push(a.id + " 停止入场时刻须有本活动的规则依据");
+        issue("cutoff_basis", a.id + " 停止入场时刻须有本活动的规则依据", [a.id]);
     }
     inspect(
       a.id,
@@ -139,18 +145,18 @@ export function reviewAdvice({ brief, draft, topics = [], notes = [], words = []
       inspect(a.id, [announcement.caveat], "");
       for (const detail of announcement.details) {
         if (refill.test(detail.claim) && (!wantsRefill || !refill.test(detail.quote)))
-          issues.push(a.id + " 活动公告包含缺乏依据的续杯信息");
+          issue("refill_basis", a.id + " 活动公告包含缺乏依据的续杯信息", [a.id]);
       }
     }
     if (
       declinesPhotos &&
       (a.features.includes("photography") || /机位|焦段|拍照技巧|构图建议/u.test(text))
     )
-      issues.push(a.id + " 本次不需要摄影建议，请移除相关标签与拍摄指导");
+      issue("excluded_photography", a.id + " 本次不需要摄影建议，请移除相关标签与拍摄指导", [a.id]);
     for (const feature of a.features) {
       const match = visible[feature];
       if (match && /[\u3400-\u9fff]/u.test(text) && !match.test(text))
-        issues.push(a.id + " 的 " + feature + " 标签缺少对应玩法");
+        issue("feature_label", a.id + " 的 " + feature + " 标签缺少对应玩法", [a.id], { feature });
     }
     if (tea) {
       if (
@@ -159,7 +165,7 @@ export function reviewAdvice({ brief, draft, topics = [], notes = [], words = []
           current,
         )
       )
-        issues.push(a.id + " 茶歇未要求摄影，删除机位提示");
+        issue("tea_photography", a.id + " 茶歇未要求摄影，删除机位提示", [a.id]);
     }
   }
   // A related exhibition or a rest stop cannot fulfill a request to hear a performance.
@@ -177,10 +183,12 @@ export function reviewAdvice({ brief, draft, topics = [], notes = [], words = []
         (a.name + a.summary + a.how).includes(request[1]!),
     )
   ) {
-    issues.push(
+    issue(
+      "performance_coverage",
       "首选漏掉听" +
         request[1] +
         "的愿望。保留可核实的听赏机会，无法实现时说明原因，勿以看展或休息冒充",
+      ["guide"],
     );
   }
   return issues;

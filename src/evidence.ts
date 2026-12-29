@@ -1,3 +1,4 @@
+import { finding, type Finding } from "./findings.ts";
 import type { Review, Page } from "./contract.ts";
 // Collapsing whitespace must not turn the last number of one row and the
 // first number of the next into a single value.
@@ -109,13 +110,27 @@ export function coversDates({ quote, first, last }: NonNullable<Arrangement["ann
 
 const numbers = (s: string) => (s.match(/\d+(?:\.\d+)?/gu) ?? []).map(Number);
 
-export function verifier(sources: Map<string, Page>, issues: string[]) {
+const optional = /无需预约|免预约|不用预约|不需要预约|no reservation (?:required|needed)/iu;
+const mandatory =
+  /(?:必须|须|需|实行|仅限|只接受)(?:提前|实名制?|分时段|网上|线上|预约制){0,3}预约|reservations? (?:are )?required/iu;
+
+export function reservationRule(value: string) {
+  if (/是否|能否|待核|未确认|[?？]|whether/iu.test(value)) return;
+  if (optional.test(value)) return "optional";
+  if (mandatory.test(value)) return "mandatory";
+}
+
+export function verifier(sources: Map<string, Page>, issues: Finding[]) {
   return function verify(
     id: string,
     sourceId: string,
     { quote, claim }: { quote: string; claim?: string },
   ) {
     const page = sources.get(sourceId);
+    const evidenceIssue = (rule: string, reason: string) =>
+      issues.push(
+        finding(rule, id + " " + reason, [id, sourceId], { sourceId, sourceFound: !!page }),
+      );
     const excerpt = normal(quote);
     const body = page && normal(page.text);
     const at = body?.indexOf(excerpt) ?? -1;
@@ -124,13 +139,11 @@ export function verifier(sources: Map<string, Page>, issues: string[]) {
       (/^\d/.test(excerpt) && /\d/.test(body?.[at - 1] ?? "")) ||
       (/\d$/.test(excerpt) && /\d/.test(body?.[at + excerpt.length] ?? ""))
     )
-      issues.push(
-        id + " 的依据缺失或引文与原文不符，请复核 " + sourceId + " 的引用，无法支持就删去相关细节",
+      evidenceIssue(
+        page ? "quote_mismatch" : "missing_source",
+        "的依据缺失或引文与原文不符，请复核 " + sourceId + " 的引用，无法支持就删去相关细节",
       );
     if (!claim) return;
-    const optional = /无需预约|免预约|不用预约|不需要预约|no reservation (?:required|needed)/iu;
-    const mandatory =
-      /(?:必须|须|需|实行|仅限|只接受)(?:提前|实名制?|分时段|网上|线上|预约制){0,3}预约|reservations? (?:are )?required/iu;
     if (
       (optional.test(claim) && mandatory.test(quote) && !optional.test(quote)) ||
       (mandatory.test(claim) &&
@@ -138,24 +151,23 @@ export function verifier(sources: Map<string, Page>, issues: string[]) {
         optional.test(quote) &&
         !mandatory.test(quote.replace(optional, "")))
     )
-      issues.push(id + " 预约要求与引文含义相反");
+      evidenceIssue("reservation_claim", "预约要求与引文含义相反");
     const cutoff = closingEntry(claim);
-    if (cutoff && closingEntry(quote) !== cutoff) issues.push(id + " 停止入场时刻与引文不符");
+    if (cutoff && closingEntry(quote) !== cutoff)
+      evidenceIssue("closing_entry_claim", "停止入场时刻与引文不符");
     if (/免费|免票|free admission/iu.test(claim) && !/免费|免票|free admission/iu.test(quote))
-      issues.push(id + " 免费信息缺少对应依据");
+      evidenceIssue("free_admission_claim", "免费信息缺少对应依据");
     if (/(?:并非|不可|不能|不支持|未提供|不允许|不提供|no |not )$/iu.test(body?.slice(0, at) ?? ""))
-      issues.push(id + " 引文遗漏前置否定条件");
+      evidenceIssue("omitted_negation", "引文遗漏前置否定条件");
     const missing = unsupportedNumbers(claim, quote);
     if (missing.length || !pricesMatch(claim, quote))
-      issues.push(
-        id +
-          " 声称的数字未见本条引文，核对 " +
-          sourceId +
-          " 的数值、单位与时间，推断另写为建议或删去",
+      evidenceIssue(
+        "numeric_claim",
+        "声称的数字未见本条引文，核对 " + sourceId + " 的数值、单位与时间，推断另写为建议或删去",
       );
     for (const title of claim.match(/《[^》]+》/gu) ?? []) {
       if (!quote.includes(title))
-        issues.push(id + " 篇目未见本条引文，请保留原文名称或省去未经证实的译名");
+        evidenceIssue("program_claim", "篇目未见本条引文，请保留原文名称或省去未经证实的译名");
     }
   };
 }

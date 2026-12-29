@@ -1,13 +1,16 @@
-import { ask, code, loomInputSchema, workflow } from "@intloom/loom-sdk";
-import type { Brief, EditorialReview, Research } from "./src/contract.ts";
+import { ask, code, loomInputSchema, workflow, type CodeContext } from "@intloom/loom-sdk";
+import type { Brief, Draft, EditorialReview } from "./src/contract.ts";
 import { deliver, needsRevision, resultSchema } from "./src/deliver.ts";
-import { assess, compose, orient, propose, scope } from "./src/planning.ts";
+import { plan, orient, propose, scope } from "./src/planning.ts";
 import { wikidataPoints } from "./src/wikidata.ts";
 import { matchCity, readGazetteer, type Point } from "./src/gazetteer.ts";
-import { clean, isGazetteer, readRequest, researchTrip } from "./src/research.ts";
+import { clean, isGazetteer, readRequest } from "./src/research.ts";
 import { learn, planPreferences, targetQueries, type Plan } from "./src/preferences.ts";
-import { audit, auditInput, auditIssues } from "./src/audit.ts";
-import { checkNeeds, priorities, question, type Conversation } from "./src/decisions.ts";
+import { checkOffer, review, verdict, words } from "./src/review.ts";
+import { guide, editGuide, type Edition } from "./src/edition.ts";
+import { evidenceIndex, loadResearch } from "./src/research-tools.ts";
+import { audit } from "./src/audit.ts";
+import { answered, checkNeeds, priorities, question, type Conversation } from "./src/decisions.ts";
 import { checkCommitments, checkDocument } from "./src/validate.ts";
 
 const load = code({
@@ -23,111 +26,92 @@ const consider = code({
 });
 
 const confirm = code({
-  fn({ brief, trip, previous }: { brief: Brief; trip: Conversation; previous?: Brief }) {
-    return [
-      ...checkNeeds(brief, trip, previous),
+  async fn(
+    {
+      brief,
+      trip,
+      previous,
+      original,
+    }: {
+      brief: Brief;
+      trip: Conversation;
+      previous?: Brief;
+      original?: Brief;
+    },
+    context,
+  ) {
+    const issues = [
+      ...checkNeeds(brief, trip, previous, original),
       ...checkCommitments(brief, [...trip.notes, ...words(trip)]),
     ];
+    if (previous && brief.needs?.some((n) => n.choice))
+      issues.push("还有影响推荐的重要选择需要确定，请指明倾向或授权代选。");
+    if (!issues.length) await evidenceIndex(context, brief.overview);
+    return issues;
   },
 });
 
-function words(trip: Conversation) {
-  return [trip.prompt, trip.clarify?.answer, trip.decide?.answer, trip.refine?.answer].filter(
-    (s): s is string => !!s,
-  );
+// Query hints preserve business priorities. A planning Agent chooses which to send.
+const planningInput = code({
+  async fn({ brief, topics }: { brief: Brief; topics: string[] }, context) {
+    const priority = priorities(brief);
+    const queries = [...brief.focus, ...(brief.experience ?? [])];
+    const targeted = targetQueries(queries, topics).filter((q, i) => q !== queries[i]);
+    return { priority, targeted, research: await evidenceIndex(context) };
+  },
+});
+
+const edit = code({
+  fn({ draft, edits }: { draft: Draft; edits: Edition }) {
+    const edited = editGuide(draft, edits);
+    return {
+      draft: edited ?? draft,
+      changed: !!edited && JSON.stringify(edited) !== JSON.stringify(draft),
+      issues: edited ? [] : ["整理稿更改了已审事实或使用了无效的活动、分组标识。"],
+    };
+  },
+});
+
+type Delivery = EditorialReview & { words: string[]; plan: Plan };
+async function locate(input: Delivery & { maps: string[] }, context: CodeContext) {
+  const { maps, ...review } = input;
+  const { draft, brief, research } = review;
+  if ("decision" in draft || !draft.places.length || checkDocument(review).length)
+    return { ...review, invalidCatalog: false };
+  if (!maps.length) {
+    const points = await wikidataPoints(draft.places, research, context.signal);
+    return { ...review, points, invalidCatalog: false };
+  }
+  const points: Record<string, Point> = {};
+  let invalidCatalog = false;
+  const seen = new Set<string>();
+  for (const path of maps) {
+    let catalog;
+    try {
+      catalog = readGazetteer(await context.fs.read({ path }));
+    } catch {
+      context.signal.throwIfAborted();
+    }
+    if (!catalog?.points.length) {
+      invalidCatalog = true;
+      continue;
+    }
+    for (const [id, point] of Object.entries(
+      matchCity(draft.places, maps.length === 1 ? brief.overview : "", catalog),
+    )) {
+      if (seen.has(id)) {
+        delete points[id];
+        invalidCatalog = true;
+      } else points[id] = point;
+      seen.add(id);
+    }
+  }
+  return { ...review, points, invalidCatalog };
 }
 
-const discover = code({
-  fn(brief: Brief, context) {
-    return researchTrip(
-      {
-        overview: brief.overview,
-        focus: [],
-        ...(brief.request !== "question" && brief.experience?.length
-          ? { experience: brief.experience.slice(0, 1) }
-          : {}),
-      },
-      context,
-    );
-  },
-});
-const research = code({
-  fn(input: { brief: Brief; initial: Research; topics: string[]; restart: boolean }, context) {
-    const priority = priorities(input.brief);
-    const focus = [...new Set([...priority, ...input.brief.focus])];
-    const experience = input.brief.experience?.length
-      ? input.brief.experience
-      : input.brief.request === "question"
-        ? []
-        : [focus[0]!.slice(0, 140) + " 亲历 游记 现场体验"];
-    const targeted = targetQueries(focus, input.topics).filter((q, i) => q !== focus[i]);
-    const extra = [
-      ...targeted,
-      ...targetQueries(experience, input.topics).filter((q, i) => q !== experience[i]),
-    ];
-    const remaining = Math.max(0, 7 - focus.length - experience.length - Number(input.restart));
-    return researchTrip(
-      { ...input.brief, priority, focus: [...focus, ...extra.slice(0, remaining)], experience },
-      context,
-      input.initial,
-      input.restart,
-      3,
-    );
-  },
-});
-const followUp = code({
-  fn(input: { query: string | null; previous: Research }, context) {
-    if (!input.query) return input.previous;
-    return researchTrip({ overview: "", focus: [input.query] }, context, input.previous);
-  },
-});
-const review = code({
-  fn({ trip, candidate }: { trip: Conversation; candidate: EditorialReview }) {
-    const issues = checkDocument(candidate);
-    return { issues, packet: issues.length ? "" : auditInput(trip, candidate) };
-  },
-});
-type Delivery = EditorialReview & { words: string[]; plan: Plan };
-const locate = code({
-  async fn(input: Delivery & { maps: string[] }, context) {
-    const { maps, ...review } = input;
-    const { draft, brief, research } = review;
-    if ("decision" in draft || !draft.places.length || checkDocument(review).length)
-      return { ...review, invalidCatalog: false };
-    if (!maps.length) {
-      const points = await wikidataPoints(draft.places, research, context.signal);
-      return { ...review, points, invalidCatalog: false };
-    }
-    const points: Record<string, Point> = {};
-    let invalidCatalog = false;
-    const seen = new Set<string>();
-    for (const path of maps) {
-      let catalog;
-      try {
-        catalog = readGazetteer(await context.fs.read({ path }));
-      } catch {
-        context.signal.throwIfAborted();
-      }
-      if (!catalog?.points.length) {
-        invalidCatalog = true;
-        continue;
-      }
-      for (const [id, point] of Object.entries(
-        matchCity(draft.places, maps.length === 1 ? brief.overview : "", catalog),
-      )) {
-        if (seen.has(id)) {
-          delete points[id];
-          invalidCatalog = true;
-        } else points[id] = point;
-        seen.add(id);
-      }
-    }
-    return { ...review, points, invalidCatalog };
-  },
-});
-
 const save = code({
-  async fn(input: Delivery & { invalidCatalog: boolean }, context) {
+  async fn(data: Omit<Delivery, "research"> & { maps: string[] }, context) {
+    const input = await locate({ ...data, research: await loadResearch(context) }, context);
     let result = await deliver(input, context);
     if (result.data.status === "saved" && input.invalidCatalog) {
       result = {
@@ -193,29 +177,32 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
     },
   })
   .map("scope", (_, { steps }) => steps.correctIntent ?? steps.interpret!)
-  .step("discover", discover)
   .step("propose", propose, {
-    input: (research, { steps }) =>
+    input: (brief, { steps }) =>
       JSON.stringify({
         trip: steps.trip,
-        brief: steps.scope,
-        research,
+        brief,
         topics: steps.consider!.topics,
         tips: steps.consider!.tips,
       }),
     route: {
       select: (v, { steps }) => (question(v, steps.scope!.needs) ? "ask" : "ready"),
-      cases: { ask: "decide", ready: "current" },
+      cases: { ask: "checkOffer", ready: "current" },
+    },
+  })
+  .step("checkOffer", checkOffer, {
+    input: (v, { steps }) => ({ offer: question(v, steps.scope!.needs)!, trip: steps.trip! }),
+    route: {
+      select: (issues) => (issues.length ? "stop" : "ask"),
+      cases: { stop: "unconfirmed", ask: "decide" },
     },
   })
   .step(
     "decide",
     ask(({ steps }) => question(steps.propose!, steps.scope!.needs)!),
     {
-      output: (answer, { steps }) => ({
-        ...question(steps.propose!, steps.scope!.needs)!,
-        answer: clean(answer.value),
-      }),
+      output: (answer, { steps }) =>
+        answered(steps.propose!, steps.scope!.needs, clean(answer.value)),
     },
   )
   .map("choice", (decide, { steps }) => ({ ...steps.trip!, decide }))
@@ -230,10 +217,7 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
     "refine",
     ask(({ steps }) => question(undefined, steps.revise!.needs)!),
     {
-      output: (answer, { steps }) => ({
-        ...question(undefined, steps.revise!.needs)!,
-        answer: clean(answer.value),
-      }),
+      output: (answer, { steps }) => answered(undefined, steps.revise!.needs, clean(answer.value)),
     },
   )
   .step("resolve", scope, {
@@ -248,11 +232,8 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
       brief,
       trip: { ...steps.choice!, ...(steps.refine ? { refine: steps.refine } : {}) },
       previous: steps.resolve ? steps.revise! : steps.scope!,
+      ...(steps.resolve ? { original: steps.scope! } : {}),
     }),
-    output: (issues, { steps }) =>
-      steps.resolve?.needs.some((n) => n.choice)
-        ? [...issues, "还有影响推荐的重要选择需要确定。"]
-        : issues,
     route: {
       select: (issues) => (issues.length ? "stop" : "ok"),
       cases: { stop: "correctRevision", ok: "reconsider" },
@@ -272,11 +253,8 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
       brief,
       trip: { ...steps.choice!, ...(steps.refine ? { refine: steps.refine } : {}) },
       previous: steps.resolve ? steps.revise! : steps.scope!,
+      ...(steps.resolve ? { original: steps.scope! } : {}),
     }),
-    output: (issues, { steps }) =>
-      steps.correctRevision!.needs.some((n) => n.choice)
-        ? [...issues, "仍有未决选择，请先指明倾向或授权代选。"]
-        : issues,
     route: {
       select: (issues) => (issues.length ? "stop" : "ok"),
       cases: { stop: "unconfirmed", ok: "reconsider" },
@@ -299,104 +277,159 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
       },
     ...(steps.decide ? {} : { proposal: steps.propose! }),
   }))
-  .step("research", research, {
+  .step("hints", planningInput, {
     input: ({ brief }, { steps }) => ({
       brief,
       topics: (steps.reconsider ?? steps.consider!).topics,
-      initial: steps.discover!,
-      restart: brief.overview !== steps.scope!.overview,
     }),
-    route: {
-      select: (r) => (!r.unavailable && r.pages.length ? "assess" : "ready"),
-      cases: { assess: "assess", ready: "writing" },
-    },
   })
-  .step("assess", assess, {
-    input: (research, { steps }) => JSON.stringify({ ...steps.current, research }),
-  })
-  .step("followUp", followUp, {
-    input: (request, { steps }) => ({ query: request.query ?? null, previous: steps.research! }),
-  })
-  .map("writing", (research, { steps }) => ({
+  .map("planning", (hints, { steps }) => ({
     ...steps.current!,
-    research,
-    ...(steps.assess?.query ? { followUp: steps.assess.query } : {}),
+    ...hints,
     topics: (steps.reconsider ?? steps.consider!).topics,
     tips: (steps.reconsider ?? steps.consider!).tips,
   }))
-  .step("compose", compose, { input: (input) => JSON.stringify(input) })
-  .map("candidate", ({ draft }, { steps }) => ({
-    brief: steps.current!.brief,
-    research: steps.writing!.research,
-    draft,
-    notes: steps.current!.trip.notes,
-    words: words(steps.current!.trip),
-    topics: steps.writing!.topics,
-  }))
+  .step("plan", plan, { input: (input) => JSON.stringify(input) })
   .step("review", review, {
-    input: (candidate, { steps }) => ({ trip: steps.current!.trip, candidate }),
-    output: ({ issues, packet }) => (issues.length ? issues : packet),
+    input: ({ draft }, { steps }) => ({
+      ...steps.current!,
+      topics: steps.planning!.topics,
+      draft,
+      author: "plan",
+    }),
     route: {
-      select: (result) => (Array.isArray(result) ? "fix" : "ok"),
-      cases: { fix: "correctDraft", ok: "examine" },
+      select: (v) => (v.packet ? "ready" : "fix"),
+      cases: { ready: "examine", fix: "correctDraft" },
     },
   })
-  .step("correctDraft", compose, {
-    input: (issues, { steps }) =>
-      JSON.stringify({ ...steps.writing!, draft: steps.compose!.draft, issues }),
+  .step("correctDraft", plan, {
+    input: ({ packet, ...feedback }, { steps }) =>
+      JSON.stringify({ ...steps.planning!, ...feedback }),
   })
-  .map("corrected", ({ draft }, { steps }) => ({ ...steps.candidate!, draft }))
   .step("checkDraft", review, {
-    input: (candidate, { steps }) => ({ trip: steps.current!.trip, candidate }),
-    output: ({ issues, packet }) => (issues.length ? issues : packet),
+    input: ({ draft }, { steps }) => ({
+      ...steps.current!,
+      topics: steps.planning!.topics,
+      draft,
+      author: "correctDraft",
+    }),
     route: {
-      select: (result) => (Array.isArray(result) ? "stop" : "ok"),
-      cases: { stop: "unconfirmed", ok: "examine" },
+      select: (v) => (v.packet ? "ready" : "stop"),
+      cases: { ready: "examine", stop: "unconfirmed" },
     },
   })
-  .step("examine", audit, {
-    input: (packet) => String(packet),
-    output: (result, { steps }) => auditIssues(steps.corrected ?? steps.candidate!, result),
+  .step("examine", audit, { input: (v) => v.packet })
+  .step("assessment", verdict, {
+    input: (result, { steps }) => ({
+      reviewer: "examine",
+      result,
+      brief: steps.current!.brief,
+      reviewed: steps.checkDraft ?? steps.review!,
+    }),
+    output: (issues, { steps }) =>
+      steps.examine!.briefConflict ? ["旅行需求与实际答复不一致，请核对后重新规划。"] : issues,
     route: {
-      select: (issues) => (issues.length ? "fix" : "ok"),
-      cases: { fix: "repair", ok: "locate" },
+      select: (issues, { steps }) =>
+        steps.examine!.briefConflict
+          ? "stop"
+          : issues.length
+            ? "fix"
+            : "decision" in (steps.checkDraft ?? steps.review!).draft
+              ? "answer"
+              : "guide",
+      cases: { stop: "unconfirmed", fix: "repair", answer: "save", guide: "approved" },
     },
   })
-  .step("repair", compose, {
-    input: (issues, { steps }) =>
-      JSON.stringify({
-        ...steps.writing!,
-        draft: (steps.corrected ?? steps.candidate!).draft,
-        issues,
-      }),
+  .step("repair", plan, {
+    input: (issues, { steps }) => {
+      const { draft, research, findings } = steps.checkDraft ?? steps.review!;
+      return JSON.stringify({ ...steps.planning!, draft, research, findings, issues });
+    },
   })
-  .map("replacement", ({ draft }, { steps }) => ({ ...steps.candidate!, draft }))
   .step("reviewRepair", review, {
-    input: (candidate, { steps }) => ({ trip: steps.current!.trip, candidate }),
-    output: ({ issues, packet }) => (issues.length ? issues : packet),
+    input: ({ draft }, { steps }) => ({
+      ...steps.current!,
+      topics: steps.planning!.topics,
+      draft,
+      author: "repair",
+    }),
     route: {
-      select: (result) => (Array.isArray(result) ? "stop" : "ok"),
-      cases: { stop: "unconfirmed", ok: "examineRepair" },
+      select: (v) => (v.packet ? "ready" : "stop"),
+      cases: { ready: "examineRepair", stop: "unconfirmed" },
     },
   })
-  .step("examineRepair", audit, {
-    input: (packet) => String(packet),
-    output: (result, { steps }) =>
-      auditIssues(steps.replacement!, result).length
-        ? ["部分旅行要求或依据仍无法核实，请检查所选体验与限制。"]
-        : [],
+  .step("examineRepair", audit, { input: (v) => v.packet })
+  .step("reassessment", verdict, {
+    output: (issues) =>
+      issues.length ? ["部分旅行要求或依据仍无法核实，请检查所选体验与限制。"] : [],
+    input: (result, { steps }) => ({
+      reviewer: "examineRepair",
+      result,
+      brief: steps.current!.brief,
+      reviewed: steps.reviewRepair!,
+    }),
+    route: {
+      select: (issues, { steps }) =>
+        issues.length ? "stop" : "decision" in steps.reviewRepair!.draft ? "answer" : "guide",
+      cases: { stop: "unconfirmed", answer: "save", guide: "approved" },
+    },
+  })
+  .map("approved", (_, { steps }) => {
+    const { draft } = steps.reviewRepair ?? steps.checkDraft ?? steps.review!;
+    if ("decision" in draft) throw new Error("仅行程需要整理为指南");
+    return draft;
+  })
+  .step("guide", guide, {
+    input: (draft, { steps }) => JSON.stringify({ brief: steps.current!.brief, draft }),
+  })
+  .step("edit", edit, {
+    input: (edits, { steps }) => ({ edits, draft: steps.approved! }),
+    route: {
+      select: (v) => (v.issues.length ? "stop" : v.changed ? "check" : "ok"),
+      cases: { stop: "unconfirmed", check: "checkEdition", ok: "save" },
+    },
+  })
+  .step("checkEdition", review, {
+    input: ({ draft }, { steps }) => ({
+      ...steps.current!,
+      topics: steps.planning!.topics,
+      draft,
+      approved: steps.approved!,
+      author: steps.reviewRepair ? "repair" : steps.checkDraft ? "correctDraft" : "plan",
+    }),
+    route: {
+      select: (v) => (v.packet ? "ready" : "stop"),
+      cases: { ready: "examineEdition", stop: "unconfirmed" },
+    },
+  })
+  .step("examineEdition", audit, { input: (v) => v.packet })
+  .step("finalAcceptance", verdict, {
+    output: (issues) =>
+      issues.length ? ["部分旅行要求或依据仍无法核实，请检查所选体验与限制。"] : [],
+    input: (result, { steps }) => ({
+      reviewer: "examineEdition",
+      result,
+      brief: steps.current!.brief,
+      reviewed: steps.checkEdition!,
+    }),
     route: {
       select: (issues) => (issues.length ? "stop" : "ok"),
-      cases: { stop: "unconfirmed", ok: "locate" },
+      cases: { stop: "unconfirmed", ok: "save" },
     },
   })
-  .step("locate", locate, {
+  .step("save", save, {
     input: (_, { steps, input }) => ({
-      ...(steps.replacement ?? steps.corrected ?? steps.candidate!),
+      brief: steps.current!.brief,
+      draft: steps.edit?.draft ?? (steps.reviewRepair ?? steps.checkDraft ?? steps.review!).draft,
+      notes: steps.current!.trip.notes,
+      words: words(steps.current!.trip),
+      topics: steps.planning!.topics,
       maps: input.files?.filter(isGazetteer) ?? [],
       plan: steps.reconsider ?? steps.consider!,
     }),
+    route: "[END_WORKFLOW]",
   })
-  .step("save", save, { route: "[END_WORKFLOW]" })
-  .map("unconfirmed", (issues) => needsRevision([...issues]))
+  .map("unconfirmed", (failure) =>
+    needsRevision("issues" in failure ? [...failure.issues] : [...failure]),
+  )
   .build();

@@ -21,7 +21,7 @@ bun run check
 ./node_modules/.bin/intloom run ./dist --entry sample --work-dir .
 ```
 
-The check runs TypeScript, unit tests, Loom inspection and compilation, a CLI test and the static reader export. It uses temporary Kernel data and a loopback server for scripted model replies. It exercises all three entries, opt-in, topic isolation and per-trip skipping, a restart while awaiting an answer, revised choices, recovery from invalid drafts and refusing to deliver a fabricated booking. Every guide returned by the CLI is parsed from disk and rendered again. Its version must match the receipt and its Markdown must match the delivered file. The tests use no live model or web credentials.
+The check runs TypeScript, unit tests, Loom inspection and compilation, a CLI test and the static reader export. It uses temporary Kernel data and a loopback server for scripted model replies. It exercises all three entries, opt-in, topic isolation and per-trip skipping, a restart while awaiting an answer, revised choices, recovery from invalid drafts and refusing to deliver a fabricated booking. Every guide returned by the CLI is parsed from disk and rendered again. Its version must match the receipt and its Markdown must match the delivered file. A separate test in `test/tools.mjs` uses the installed Kernel's diagnostics server, an in-process model fixture and a WebProvider fixture to exercise actual tool rounds and read back delivered files. The tests use no live model or web credentials.
 
 ## Current intent and optional learning
 
@@ -39,13 +39,23 @@ The local tests exercise these rules separately from the scripted Kernel test. T
 
 ## From request to delivery
 
-The first Agent indexes original requests and flags consequential open choices. The intent Agent preserves those IDs in `brief.needs`, including withdrawn requests, and adds later instructions. Each item identifies its source, a continuous excerpt, who it affects and what would satisfy it. A request can name an important public query or carry a choice. The Workflow asks about outstanding choices together, preserves the exact options with each cleaned reply and allows one follow-up for remaining or newly opened choices. If a revision drops a request, it gets one correction before research continues. The current trip goes to research planning, writing and repair. Only public search terms reach the web provider. The query order gives hard limits and independent needs priority over secondary details within the same research budget.
+The original request index gives each independent assignment an ID. The scope Agent carries it through `brief.needs`, including withdrawn requests. Each item has an actor, source turn, continuous excerpt, task, expectation and decision. The decision can be `constraint`, `preference`, `confirmed`, `delegated`, `unresolved`, `excluded` or `background`. A consequential unresolved choice needs a question. A request for advice about preparation can be fulfilled without a scheduled visit. Background reservations can constrain a route without becoming an activity.
 
-A request to choose an area or a way to prepare can be as important as an activity. It needs a decision and specific reader advice. Only activities to be undertaken need a place in the itinerary. A partially supported outcome needs a passage explaining a remaining condition or a way to check it. An unverified activity still cannot be a default.
+The Workflow groups important choices and allows one follow-up for outstanding choices. Each answer retains its displayed options and the mapping from option codes to need IDs for that turn. Corrections are checked against the original brief as well as the intermediate reply. Changing a decision or time limit requires a direct answer. Code checks excerpts and literal option codes. Review judges whether the actual words authorize that change, including mixed choices, free-text exceptions and delegation.
 
-Only retained activities belong in `fixed`. Background reservations can constrain a recommendation without becoming an activity. An undated limit covers the ordered route, including transfers. Optional checklist choices still need to fit individually.
+| Responsibility | Inputs and output | Access |
+| --- | --- | --- |
+| Planning | Orientation and scope capture intent. Proposal offers tradeoffs. Planning produces a structured candidate for the current brief and answers. | Proposal, planning and revision can call `researchTrip` and `readEvidence`. |
+| Review | A fresh Agent receives the brief, cleaned inputs and actual replies, the projected reader content, citation index and target keys. It returns one disposition per need and excerpts from reader-visible fields. | `readEvidence` and `validateTrip`. Review gets no previous verdict or writer rationale. |
+| Guide | A sparse set of wording changes for a reviewed itinerary. Questions and comparisons proceed directly to Markdown. | No research or itinerary mutation tools. Code preserves IDs, places, selections, durations, bookings, references and factual records. |
 
-`src/audit.ts` uses a separate default-model Agent after structural validation. It receives original cleaned material, the questions and answers, an index of request IDs, roles and excerpts, the reader content before location matching and the current source pages. It gets neither the writer's plan nor an earlier verdict. Code checks that every request has a disposition and that evidence points to matching reader text. Every arrangement, including alternatives, or every answer option needs support from an active request. The reviewer judges relevance and meaning. This review adds one Agent call to a valid first draft. A draft gets at most one correction before it can reach the reviewer. A failed independent review has one separate revision, starting from the exact draft reviewed. The revision must pass both checks again before location matching and delivery. Any remaining failure stops delivery. Review notes stay in Run history.
+The bundled Skills in `skills/` cover planning, public research, source review and guide writing. Agents share the relevant methods. Schema and Code enforce the boundaries described below.
+
+### Acceptance and revision
+
+`src/validation.ts` runs the same checks used by delivery before each independent review. The zero-argument `validateTrip` tool returns that Run's report for the current candidate. Each finding gives a rule, object IDs, a reason and available repair facts. Ordered groups include duration, walking and transfer totals. Time conflicts can reach the reviewer with their calculated limits, but always block acceptance. Structural, privacy or evidence errors go directly to correction. The validator checks each linked substitution against subsequent groups as well as earlier ones when an area limit covers the whole route.
+
+A candidate gets one structural correction and one revision after independent review. Each revision must pass fresh checks. Every arrangement or answer option must serve an active need. A missing or contradictory brief flagged by the reviewer stops delivery for clarification. No repair can change the confirmed brief. A changed Guide edition undergoes both deterministic validation and a new independent review against the approved wording. An unchanged edition skips that last model call. Remaining failures return `needs_revision` with no guide. Delivery checks the final document again and validates the H5 v3 projection before writing.
 
 ## Answer or guide
 
@@ -68,7 +78,7 @@ Handle malformed JSON at the file boundary. Validate the original guide before a
 
 ### Writing for a reader
 
-The writing Agent in `src/planning.ts` and the independent reviewer in `src/audit.ts` use these conventions. They guide the wording. Earlier format 3 guides can use other wording and a single practical note.
+Planning, Review and Guide use these conventions. They guide the wording. Earlier format 3 guides can use other wording and a single practical note.
 
 | Field | Reader use |
 | --- | --- |
@@ -177,8 +187,35 @@ Only an arrangement can have a dated `announcement`. Its `first` and `last` are 
 
 ### Public research
 
-Discovery samples the region and relevant field reports before a proposal. Detailed research follows the latest proposal or revised request. Preference queries can use spare room. A change to the overview after a revision retires earlier pages from the writing context. The research stages share a limit of 20 requests, counting unsuccessful reads. A search result only identifies a page to read. When pages are available the evidence review can spend reserved capacity on one unresolved condition that could change the choice. The last three requests allow a search and up to two reads, preferring another publisher for the second read. Failed lookups remain internal diagnostics. Trip-specific uncertainty belongs with the affected choice. It adds a model call and may omit the follow-up query.
+The Workflow sets the current brief and supplies query hints. Agents choose the search timing and terms, including follow-ups. A run can make no searches. `researchTrip({queries})` accepts one to eight ordered public queries with a lookup category. It applies the existing privacy checks, URL filtering, source ranking, deduplication and page reading through CodeContext. The proposal has at most four web requests. All stages share 20, including failures. A batch with at least five requests left reserves three for targeted follow-up. Original reads from Storage cost no web requests.
+
+`research-index` in Run Storage tracks source IDs, public URLs, topics, short extracts, provenance, dates, truncation, checks, gaps, diagnostics, remaining budget and per-step reads. Only the Workflow can retire sources on a change of overview. It preserves consumed budget and source numbering. The scope instructions keep the overview stable when the destination is unchanged. Original bodies remain at `source-{id}`. The index helps choose pages. `readEvidence({ids})` fetches one to four active originals and reports missing IDs. Code rejects missing, retired or mismatched sources. Planning and each independent review must separately read all sources they cite or check. Code loads originals privately for excerpt matching and location checks. Its own reads never count for an Agent. The project adds no Kernel lifecycle or host emulation.
 
 Local research records distinguish a discovery query, a reference lookup and a search for firsthand experience. These labels describe how a page was found. The Agent still needs to check the publisher, subject, effective dates and exceptions. Experience lookups can support background observations. Official rules and announcements require independent evidence. Live availability remains unknown. Original pages, lookup labels, private statements and preference data stay outside the public package.
 
 The fixture in `src/suzhou.ts` contains nine activities and nine arrangements. The afternoon street photographs and early morning empty lanes share a place and have distinct advice. The three pools of 2, 5 and 2 choices support 8,150 ordered selections including empty days when each arrangement is selected at most once. The test enumerates these combinations. The scripted Kernel test also exercises one activity reused across arrangements.
+
+### Offline comparison against 340b65e
+
+`test/tools.mjs` replays the same fictional lakeside photography request with eight pages, one cited fact and an unchanged Guide edition. Both versions make eight searches and eight page reads. Each builds a v3 guide with the same selected walk, claim and public source. The test also checks that unused page bodies and search snippets stay out of new model inputs and that the public package excludes private excerpts.
+
+Median of five local runs per cell on Node 26.13.0 with Intloom 0.9.0, alternating which build runs first. Each process runs the short case first. Compare builds within a row pair because the second case benefits from warm-up. Page length below describes the synthetic filler per page.
+
+| Filler | Build | Model requests | Agent tool calls | Estimated input tokens | Estimated output tokens | Local wall time |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 120 characters | 340b65e | 6 | 0 | 19,841 | 682 | 631 ms |
+| 120 characters | This change | 12 | 6 | 53,810 | 1,017 | 668 ms |
+| 4,800 characters | 340b65e | 6 | 0 | 136,842 | 682 | 348 ms |
+| 4,800 characters | This change | 12 | 6 | 63,170 | 1,017 | 397 ms |
+
+The six calls are three research batches, two independent reads of the cited page and one validation report. Repeated instructions, schemas and tool history outweigh the savings on short pages. On long pages, omitting seven unused bodies reduces estimated input by about 54%. The default stays index-only so each role selects its own evidence. The most useful future comparison is whether including a small cited excerpt up front can reduce short-source costs while preserving the context needed to check exceptions.
+
+For reproduction, build both revisions with the same archives. From this checkout, run the following commands with the baseline build path in `BASE_DIST`.
+
+```sh
+mkdir -p .local
+TRIP_CAPTURE=.local/before.json node test/tools.mjs "$BASE_DIST" --baseline
+TRIP_CAPTURE=.local/after.json node test/tools.mjs ./dist
+```
+
+Each capture contains only the two synthetic comparison Runs. For each Run, sum the lengths of `o200k_base.encode(JSON.stringify(round.body))` over `rounds` for requests and the corresponding `round.item` counts for replies, using npm `tiktoken` 1.0.22. This counts serialized payloads including repeated context. Provider accounting, caching and billing may differ. The elapsed time includes the local Kernel and scripted adapters. The fixtures establish contract behavior. They cannot measure a live model's research decisions, open-ended guide quality, live latency, external host compatibility or billed cost.

@@ -34,8 +34,7 @@ const kinds = { standing: "常规规则", historical: "历史参考", background
 
 export function renderGuide(guide: Guide) {
   const lines = ["# " + guide.title, ""];
-  if (guide.example)
-    lines.push("> 历史模拟。没有实际预订，勿据此判断现在的开放和场次。", "");
+  if (guide.example) lines.push("> 历史模拟。没有实际预订，勿据此判断现在的开放和场次。", "");
   lines.push(
     guide.intro,
     "",
@@ -213,6 +212,7 @@ export async function deliver(
   let version: string;
   if ("decision" in draft) {
     const lines = ["# " + draft.title, "", draft.conclusion, ""];
+    for (const gap of review.research.gaps) lines.push("待核对 · " + gap, "");
     const used = new Set<string>();
     for (const option of draft.options) {
       lines.push("## " + option.name, "", option.tradeoff, "", option.condition, "");
@@ -227,7 +227,10 @@ export async function deliver(
         lines.push("[^" + page.id + "]: <" + page.url + "> · " + page.retrievedAt, "");
     const content = lines.join("\n");
     files.push({ path: root + "guide.md", label: "旅行建议", content });
-    summary = draft.conclusion + " 已保存建议，未生成行程。";
+    summary =
+      draft.conclusion +
+      " 已保存建议，未生成行程。" +
+      (review.research.gaps.length ? "部分资料待确认。" : "");
     version = createHash("sha256").update(content).digest("hex");
   } else {
     const guide = assemble({ ...review, draft }, example);
