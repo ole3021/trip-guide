@@ -48,6 +48,19 @@ export const needsSchema = z
         "background",
         "excluded",
       ]),
+      decision: z
+        .enum([
+          "constraint",
+          "preference",
+          "confirmed",
+          "delegated",
+          "unresolved",
+          "excluded",
+          "background",
+        ])
+        .describe(
+          "用户给定的硬约束、偏好、已决定、明确授权代选、待选择、排除或背景。不得用提案代替用户决定",
+        ),
       expectation: text.describe("当前有效决定与完成条件，结合当时展示的选项解释序号和组合"),
       choice: choiceSchema.optional(),
       fixedId: id.optional(),

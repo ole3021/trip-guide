@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { clockText, closingEntry, hasRange, statedHours, verifier } from "../src/evidence.ts";
+import { type Finding, reasons } from "../src/findings.ts";
 
 function verify(text: string, claim: string, quote = text) {
-  const issues: string[] = [];
+  const issues: Finding[] = [];
   const page = {
     id: "hours",
     url: "https://museum.example.org/",
@@ -12,7 +13,7 @@ function verify(text: string, claim: string, quote = text) {
     truncated: false,
   };
   verifier(new Map([[page.id, page]]), issues)("visit", page.id, { quote, claim });
-  return issues;
+  return reasons(issues);
 }
 
 test("translated opening times retain the original clock period in every notation", () => {

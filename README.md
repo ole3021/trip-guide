@@ -34,7 +34,11 @@ When copying a reservation, keep the venue, date and entry time together. Includ
 
 The built-in web service uses Tavily when the Kernel starts with `TAVILY_API_KEY`. If it is running already, check `intloom runs --active` and restart the Kernel when idle. Keep the key in the startup environment and out of prompts, files and `--env`. Web access is optional.
 
-Leave out identities, booking numbers, credentials, private links and home addresses. The model receives the planning material, including file contents after basic filtering, and excerpts from public pages. The web provider receives search terms and page URLs. The local Run retains its history and source material. Automatic filtering cannot recognize every sensitive detail. A separate model call checks the draft against your request, answers and available sources. The draft can be corrected once before review and revised once after review. A revised draft is checked again. Check the delivered files before sharing.
+The planner decides when to search and which conditions need another lookup. It uses a shared allowance of 20 search and page requests. It can also skip research. When public information is missing, check the reminders in the guide or answer before relying on it. Extra tool rounds can increase model usage, especially with short sources.
+
+Leave out identities, booking numbers, credentials, private links and home addresses. The model receives the planning material, including file contents after basic filtering, a source index and selected page text on demand. The web provider receives search terms and page URLs. The local Run retains its history and source material. Automatic filtering cannot recognize every sensitive detail.
+
+Trip Guide keeps your constraints, preferences, choices, delegated decisions and open questions distinct. A separate reviewer checks the plan against your original request, actual replies and cited pages. A plan can be corrected once before review and revised once after review. A guide editor can then improve the wording. Changed text goes back for review, while the route, bookings and cited facts stay locked. Check the delivered files before sharing.
 
 ## Find places on a map
 

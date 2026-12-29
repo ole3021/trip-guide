@@ -7,8 +7,8 @@
   "scripts": {
     "test": "node --test test/*.test.ts",
     "build": "intloom loom build",
-    "test:kernel": "node test/kernel.mjs",
-    "check": "tsc && node --test test/*.test.ts && intloom loom inspect . && intloom loom build . && node test/kernel.mjs && bun run handoff",
+    "test:kernel": "node test/kernel.mjs && node test/tools.mjs",
+    "check": "tsc && node --test test/*.test.ts && intloom loom inspect . && intloom loom build . && bun run test:kernel && bun run handoff",
     "handoff": "node scripts/handoff.ts && bun build src/guide.ts --target browser --minify --outfile .local/handoff/reader.mjs && node test/consumer.mjs"
   },
   "dependencies": {
@@ -19,6 +19,7 @@
   "devDependencies": {
     "@types/node": "26.6.12",
     "@intloom/cli": "0.9.0",
+    "@intloom/kernel": "0.9.0",
     "typescript": "7.0.2"
   },
   "engines": {
