@@ -190,6 +190,9 @@ export function evaluateTiming(brief: Input<Brief>, timing: Input<Timing>) {
   }
   let cause: string | undefined;
   const active = modeLimits(full);
+  if (modeLimits(onsite).length || (brief.mode === "free" && active.length))
+    issues.push("累计交通上限只适用于含返程的有序路线");
+  let provenModeConflict = false;
   if (active.length && steps.some((s) => !s.category))
     issues.push("有累计交通上限时，试算中每个区段都须分类");
   const totals = categoryDurations(steps);
@@ -203,7 +206,16 @@ export function evaluateTiming(brief: Input<Brief>, timing: Input<Timing>) {
       (!exceeded && (status !== "estimated" || (total.max !== null && total.max <= max)))
     )
       continue;
-    const value = exceeded ? total.min : total.max;
+    // A cap applies only to its mode. Unrelated estimates cannot disprove a
+    // known overrun. Nor can extra estimated legs enlarge the proven deficit.
+    const established = steps.reduce(
+      (sum, s) =>
+        sum +
+        (s.category === mode && (s.basis === "given" || s.basis === "source") ? s.minMinutes : 0),
+      0,
+    );
+    provenModeConflict = established > max;
+    const value = provenModeConflict ? established : exceeded ? total.min : total.max;
     cause = categories[mode] + "累计";
     status = exceeded ? "impossible" : "conditional";
     firstIssue = {
@@ -216,9 +228,11 @@ export function evaluateTiming(brief: Input<Brief>, timing: Input<Timing>) {
   // A later estimate does not undo a conflict already proved at a prior gate.
   const proof =
     conflict &&
-    steps
-      .slice(0, Number(firstIssue!.id))
-      .every((s) => s.basis === "given" || s.basis === "source");
+    (cause
+      ? provenModeConflict
+      : steps
+          .slice(0, Number(firstIssue!.id))
+          .every((s) => s.basis === "given" || s.basis === "source"));
   const title = proof
     ? "按给定条件冲突"
     : conflict
