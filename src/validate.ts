@@ -416,13 +416,20 @@ export function documentFindings(
         issue("public_text", "请从建议中移除个人资料", [target]);
       checkStatement(field, [option], target);
     }
+    if (t && draft.decision === "conditional" && !supportedGate(t))
+      issue(
+        "timing_prose",
+        target +
+          " 的 gate 含钟点或预算外时长。按本方案已列出的步骤和分项小计说明判断方法。未计入的额外项目应另行核算，不能据此缩短主线。",
+        [target],
+        { field: "gate" },
+      );
     if (
       t &&
       draft.decision === "conditional" &&
-      (!supportedGate(t) ||
-        [...prose, draft.title, draft.conclusion, draft.next].some((v) =>
-          /\d{1,2}[:：]\d{2}|\d+(?:\.\d+)?\s*(?:小时|分钟|hours?\b|minutes?\b)/iu.test(v),
-        ))
+      [...prose, draft.title, draft.conclusion, draft.next].some((v) =>
+        /\d{1,2}[:：]\d{2}|\d+(?:\.\d+)?\s*(?:小时|分钟|hours?\b|minutes?\b)/iu.test(v),
+      )
     )
       issue(
         "timing_prose",

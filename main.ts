@@ -20,6 +20,7 @@ import { audit } from "./src/audit.ts";
 import {
   answered,
   assessNeeds,
+  conflictQuestion,
   expandNeeds,
   priorChoices,
   priorities,
@@ -84,7 +85,7 @@ const preflight = code({
     const proposed = proposal.conflict
       ? {
           ...proposal,
-          question: [...new Set([proposal.conflict, proposal.question].filter(Boolean))].join("\n"),
+          ...conflictQuestion(proposal.conflict, proposal.question, brief, trip),
         }
       : proposal;
     const open = question(proposed, brief.needs);

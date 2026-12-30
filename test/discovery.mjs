@@ -99,7 +99,7 @@ export async function discovery({ run, cli, replies, requests, draft, approved, 
     next,
     again,
     { ...settled, needs: [settled.needs[0], "travel"] },
-    { ...only, conflict: "停车会挤占时间，是否改交通？" },
+    { ...only, conflict: { kind: "other", question: "停车会挤占时间，是否改交通？" } },
     late,
     { ...only, question: "更想保留哪些拍摄细节？" },
     { ...late, needs: ["photo", "travel"] },
@@ -339,8 +339,8 @@ export async function discovery({ run, cli, replies, requests, draft, approved, 
     timed,
     reject,
   );
-  const withheld = (await run("--prompt", prompt + "，坐火车，第二天全程不超过300分钟"))
-    .result.outcome;
+  const withheld = (await run("--prompt", prompt + "，坐火车，第二天全程不超过300分钟")).result
+    .outcome;
   assert.equal(withheld.value.data.status, "needs_revision");
   assert.deepEqual(withheld.files, []);
   assert.match(withheld.value.data.issues.join(), /首末班.*夜间返房.*只比较方向/);

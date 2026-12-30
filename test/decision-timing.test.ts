@@ -372,7 +372,9 @@ test("variable events retain a subtotal between consecutive starts without inven
   );
   assert.doesNotMatch(lines.join("\n"), /\d\d:\d\d/);
   t.gate!.check = "搬运与领料只需27分钟";
-  assert.ok(rules(r).includes("timing_prose"));
+  const problem = documentFindings(r).find((f) => f.rule === "timing_prose");
+  assert.equal(problem?.facts.field, "gate");
+  assert.match(problem!.reason, /option-1.*gate/);
   t.steps[2]!.anchor = "订单编号 1234";
   assert.ok(rules(r).includes("public_text"));
 });
@@ -514,7 +516,9 @@ test("an opening wait is shown before the event without padding the next activit
   const { lines, metrics } = evaluateTiming(r.brief, t);
   assert.equal(metrics.lower, 115);
   assert.ok(
-    lines.includes("西码头 → 开课 · 分段预算 50 分钟（含另等） · 依次 首班渡船 → 手工课前另等 15 分钟"),
+    lines.includes(
+      "西码头 → 开课 · 分段预算 50 分钟（含另等） · 依次 首班渡船 → 手工课前另等 15 分钟",
+    ),
   );
   assert.ok(lines.includes("开课 → 西码头 · 分段预算 65 分钟 · 依次 手工课 → 乘船回程"));
   assert.ok(lines.includes("手工课结束 → 西码头 · 后续全部环节 35 分钟"));
@@ -529,7 +533,12 @@ test("a wait between activities affects only the cutoffs that still include it",
   const r = conditional();
   r.brief.limits = [];
   const t = time(r);
-  const activity = { category: "activity", basis: "estimate", minMinutes: 8, maxMinutes: 12 } as const;
+  const activity = {
+    category: "activity",
+    basis: "estimate",
+    minMinutes: 8,
+    maxMinutes: 12,
+  } as const;
   t.steps = [
     { ...activity, label: "选材", anchor: "领料" },
     { label: "等候工具", basis: "unknown", minMinutes: 2, maxMinutes: null },

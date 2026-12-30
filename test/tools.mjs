@@ -128,7 +128,14 @@ const web = {
     run.queries.push(query);
     if (run.scenario.startsWith("unavailable")) return { status: "not_configured" };
     const url = "https://example.org/info/" + queries.indexOf(query);
-    return { status: "ok", results: [{ url, title: query, snippet: "NOT_AN_ORIGINAL" }] };
+    const results = [{ url, title: query, snippet: "NOT_AN_ORIGINAL" }];
+    if (run.scenario.startsWith("traffic study"))
+      results.push({
+        url: url.replace("/info/", "/local/"),
+        title: "备查公告",
+        snippet: "NOT_AN_ORIGINAL",
+      });
+    return { status: "ok", results };
   },
   async read({ url }) {
     run.reads++;
@@ -300,6 +307,25 @@ try {
     assert.equal(guide.schemaVersion, 3);
     assert.deepEqual(guide.groups[0].selected, ["walk"]);
     assert.doesNotMatch(JSON.stringify(guide), /BODY_|"quote"|NOT_AN_ORIGINAL|expectation/);
+    if (scenario === "traffic study") {
+      assert.equal(counts.web, 3);
+      assert.equal(guide.groups.length, 2);
+      assert.match(guide.groups[0].advice, /离场至客栈还需预留 15 分钟/);
+      assert.match(guide.groups[1].advice, /离场至车站还需预留 30 分钟/);
+      assert.deepEqual(
+        guide.sources.map((s) => s.id),
+        ["s2"],
+      );
+      const { content } = run.rounds[7].body.input.find((part) => part.role === "user");
+      const plan = JSON.parse(typeof content === "string" ? content : content[0].text);
+      assert.deepEqual(
+        plan.research.pages.map((p) => p.id),
+        ["s1", "s2"],
+      );
+      assert.equal(plan.study.days[1].support[0].sourceId, "s2");
+      assert.doesNotMatch(JSON.stringify(guide), /备查公告|内部调查|openChecks|resolves/);
+      return;
+    }
     if (scenario === "traffic restored reference") {
       assert.equal(counts.web, 2);
       assert.match(model[9], /引用前须在本轮/);
@@ -531,6 +557,90 @@ try {
       120,
       "saved",
       routePrompt,
+    );
+    // Follow an unread lead after discovery. A successful study must
+    // refresh the index without lending its receipt to the author.
+    const overnight = structuredClone(byBusDraft);
+    overnight.arrangements.push({
+      ...draft.arrangements[0],
+      id: "morning",
+      idea: "晨光下再试倒影",
+    });
+    overnight.groups.push({
+      id: "home",
+      title: "湖畔晨光",
+      advice: "回站前拍水面",
+      pool: ["morning"],
+      selected: ["morning"],
+    });
+    overnight.routes = [
+      {
+        groupId: "shore",
+        start: "湖岸",
+        end: "客栈",
+        legs: [
+          {
+            kind: "travel",
+            label: "步行回客栈",
+            minMinutes: 10,
+            maxMinutes: 15,
+            condition: "天黑前回房",
+            basis: "estimate",
+          },
+        ],
+      },
+      {
+        groupId: "home",
+        start: "客栈",
+        end: "车站",
+        core: ["morning"],
+        resolves: ["s2"],
+        legs: [{ ...leg, fact: { ...leg.fact, sourceId: "s2" } }],
+      },
+    ];
+    const readSecond = { name: "readEvidence", args: { ids: ["s2"] } };
+    const approach = [
+      orient,
+      { ...byBus, mode: "day", dayCount: 2 },
+      {
+        ...proposal,
+        outline: [
+          { ...outline[0], end: "客栈" },
+          { ...outline[0], start: "客栈", criticalUnknown: openShuttle },
+        ],
+      },
+      strictSearch,
+      { name: "openCandidates", args: { picks: ["h11"] } },
+      readSecond,
+      {
+        days: [
+          { day: 1, path: "湖岸至客栈", fallback: "天黑前离开", support: [] },
+          {
+            day: 2,
+            path: "内部调查",
+            fallback: "提前离开",
+            support: [{ sourceId: "s2", scope: "末班公告" }],
+          },
+        ],
+        unresolved: [],
+      },
+    ];
+    const reviewBoth = structuredClone(transportReview);
+    reviewBoth.checks[0].evidence.push({ target: "arrangement-morning", quote: "晨光下再试倒影" });
+    const weekendPrompt = "青湾拍水面倒影，晚间步行回客栈，次日接驳回站，按两天安排。";
+    await replay(
+      "traffic study unread",
+      [...approach, overnight, overnight],
+      120,
+      "needs_revision",
+      weekendPrompt,
+    );
+    await replay(
+      "traffic study",
+      [...approach, readSecond, overnight, readSecond, reviewBoth, keep],
+      120,
+      "saved",
+      weekendPrompt,
     );
     // Spend all four exploration requests before the proposal. Only a new
     // reference fetched during planning can resolve this group's last shuttle.

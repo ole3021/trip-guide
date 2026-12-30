@@ -12,6 +12,7 @@ export type Proposal = {
   comparisons: string[];
   choices?: (Choice & { need?: string })[] | undefined;
   question?: string | undefined;
+  offeredDays?: number;
 };
 
 type View = WorkflowView<Proposal, {}>["input"] | undefined;
@@ -19,6 +20,7 @@ type Needs = WorkflowView<Need[], {}>["input"];
 
 export type Turn = {
   turnId: string;
+  offeredDays?: number;
   candidates: readonly string[];
   assumptions?: readonly string[];
   rejected?: string;
@@ -56,6 +58,39 @@ export function priorChoices(trip: Conversation) {
       offers.set(group.id, seen);
     }
   return Array.from(offers, ([need, turns]) => ({ need, turns }));
+}
+
+// Distinguish an authorized duration from a refusal to discuss alternatives.
+// Offer the smallest change once, only for a time tradeoff identified by the
+// planner. The itinerary still has its original length until a new answer.
+export function conflictQuestion(
+  conflict: { kind: "time" | "fixed" | "other"; question: string },
+  followUp: string | undefined,
+  brief: Brief,
+  trip: Conversation,
+) {
+  const canAsk =
+    conflict.kind === "time" &&
+    brief.mode === "day" &&
+    !!brief.dayCount &&
+    brief.dayCount > 1 &&
+    brief.request !== "question" &&
+    !brief.stop &&
+    !brief.dates.length &&
+    !brief.fixed.length &&
+    !brief.limits.some((l) => l.day === brief.dayCount && l.scope !== "onsite" && l.available) &&
+    !trip.turns?.some((turn) => turn.offeredDays !== undefined) &&
+    !trip.changes?.some((change) => change.field === "dayCount");
+  const days = canAsk ? brief.dayCount! + 1 : undefined;
+  const alternative = days
+    ? "若天数能调整，可以改为" +
+      days +
+      "天、多住一晚，重新核算能否兼顾体验和休息。愿意的话请说明可用天数，否则仍按原时长。"
+    : undefined;
+  return {
+    question: [...new Set([conflict.question, alternative, followUp].filter(Boolean))].join("\n"),
+    ...(days ? { offeredDays: days } : {}),
+  };
 }
 
 function present(view: View, needs: Needs) {
@@ -127,6 +162,7 @@ export function answered(view: View, needs: Needs, answer: string, index = 0): T
   const { ask, candidates, optionGroups } = present(view, needs)!;
   return {
     ...ask,
+    ...(view?.offeredDays ? { offeredDays: view.offeredDays } : {}),
     turnId: "turn-" + (index + 1),
     candidates,
     answer,
@@ -179,6 +215,9 @@ function supports(field: Protected, need: Need, turn: Turn, brief: Brief) {
   const option = group?.codes.includes(need.quote.toUpperCase())
     ? turn.context.split("\n").find((line) => line.startsWith(need.quote.toUpperCase() + " · "))
     : undefined;
+  // A bare yes in a multi-part tradeoff could mean either alternative.
+  // The added question must never authorize changes to dates or limits either.
+  if (turn.offeredDays && agreement && !option) return false;
   const source = agreement ? (option ?? turn.question) : need.quote;
   if (field === "dayCount" && brief.mode === "day") {
     const n = brief.dayCount ?? brief.dates.length;
