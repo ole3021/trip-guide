@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { auditInput, auditIssues, auditSchema, type Audit } from "../src/audit.ts";
 import { guideSchema, type EditorialReview, type Review } from "../src/contract.ts";
-import { editGuide } from "../src/edition.ts";
+import { approvedCopy, editGuide } from "../src/edition.ts";
 import { renderGuide } from "../src/deliver.ts";
 import { checkGuide } from "../src/validate.ts";
 
@@ -273,6 +273,24 @@ test("the independent reviewer must examine route changes and cite only visible 
   result.stress = accepted.stress!;
   result.checks[2]!.evidence[0]!.quote = quote;
   assert.match(auditIssues(guide, result).join(), /bus.*成稿依据/);
+});
+
+test("edition review sees the locked risk behind a repeated tip", () => {
+  const original = structuredClone(guide.draft);
+  const first = original.activities[0]!;
+  const risk = "过度数码变焦会损失细节。";
+  first.risks = [risk];
+  const draft = editGuide(original, {
+    activities: [{ id: first.id, notes: [...first.notes, { label: "手机拍摄", body: risk }] }],
+    groups: [],
+  })!;
+  const packet = JSON.parse(auditInput(trip, { ...guide, draft }, approvedCopy(original)));
+  const before = packet.approvedCopy.activities[0];
+  assert.deepEqual(before.risks, [risk]);
+  assert.equal(before.check, first.check);
+  assert.deepEqual(before.notes, first.notes);
+  assert.equal(packet.reader.activities[0].notes.at(-1).body, risk);
+  assert.doesNotMatch(JSON.stringify(packet.approvedCopy), /"quote"/);
 });
 
 test("editing preserves units and signed exposure, and old evidence must match the new copy", () => {

@@ -78,12 +78,15 @@ export function approvedCopy(draft: Draft) {
     title: draft.title,
     intro: draft.intro,
     groups: draft.groups.map(({ id, title, advice }) => ({ id, title, advice })),
-    activities: draft.activities.map(({ id, summary, why, how, notes }) => ({
+    activities: draft.activities.map(({ id, summary, why, how, notes, risks, check }) => ({
       id,
       summary,
       why,
       how,
       notes,
+      // These locked caveats may already support a clarification in the edited tips.
+      risks,
+      check,
     })),
   };
 }
