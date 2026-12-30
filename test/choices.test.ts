@@ -3,7 +3,7 @@ import test from "node:test";
 import { z } from "@intloom/loom-sdk/zod";
 import { draftSchema, guideSchema, featureLabels, type Review } from "../src/contract.ts";
 import { assemble, choicesFor, renderGuide } from "../src/deliver.ts";
-import { suzhou } from "../src/suzhou.ts";
+import { historicalGuide, suzhou } from "./fixtures/suzhou.ts";
 import { checkGuide } from "../src/validate.ts";
 
 test("feature keys are ordered, short, unique and independent of presentation", () => {
@@ -29,7 +29,7 @@ test("feature keys are ordered, short, unique and independent of presentation", 
     Object.values(featureLabels).join(""),
     "休憩美食品茶咖啡摄影赏景漫步徒步看展演出访古节庆游船市集手作互动",
   );
-  const guide = assemble(suzhou, true);
+  const guide = historicalGuide(suzhou);
   const first = guide.activities[0]!;
   for (const bad of [
     { features: [] },
@@ -53,7 +53,7 @@ test("feature keys are ordered, short, unique and independent of presentation", 
 });
 
 test("both filters keep shared tea visible, preserve edits and leave unrelated extras in the pool", () => {
-  const guide = assemble(suzhou, true);
+  const guide = historicalGuide(suzhou);
   const original = structuredClone(guide);
   const saturday = guide.groups[1]!;
   const edit = ["tea", "exhibit", "visit"];
@@ -90,7 +90,7 @@ test("one museum can fit two picks, including one sharing a restriction, without
   const display = copy.draft.activities[4]!;
   display.risks.push(...copy.draft.activities[3]!.risks);
   assert.deepEqual(checkGuide(copy), []);
-  const guide = assemble(copy, true);
+  const guide = historicalGuide(copy);
   for (const forId of ["listen", "afternoon"]) {
     assert.deepEqual(choicesFor(guide, guide.groups[1]!, { forId, feature: "exhibition" }), [
       { id: "exhibit", selected: false },
@@ -113,7 +113,7 @@ test("a dated program never leaks to the same activity on another date or the sh
     transferMinutes: 0,
   });
   assert.deepEqual(checkGuide(copy), []);
-  const guide = assemble(copy, true);
+  const guide = historicalGuide(copy);
   const show = guide.arrangements.find((a) => a.id === "listen")!;
   assert.match(JSON.stringify(show.announcement), /黄金印/);
   assert.doesNotMatch(

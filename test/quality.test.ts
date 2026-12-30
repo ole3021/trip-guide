@@ -4,7 +4,7 @@ import { assemble, deliver, renderGuide } from "../src/deliver.ts";
 import { guideSchema, decisionSchema } from "../src/contract.ts";
 import { safeText, clean, researchTrip } from "../src/research.ts";
 import { checkGuide, checkCommitments, checkDocument } from "../src/validate.ts";
-import { suzhou } from "../src/suzhou.ts";
+import { suzhou } from "./fixtures/suzhou.ts";
 
 function fixture() {
   const r = structuredClone(suzhou);

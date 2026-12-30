@@ -3,7 +3,7 @@ import test from "node:test";
 import { draftSchema, guideSchema } from "../src/contract.ts";
 import { assemble, renderGuide } from "../src/deliver.ts";
 import { matchCity, readGazetteer, resolvePlace } from "../src/gazetteer.ts";
-import { suzhou } from "../src/suzhou.ts";
+import { suzhou } from "./fixtures/suzhou.ts";
 
 const place = { name: "样例大桥", area: "北区", location: "桥头辨认指示牌" };
 const WGS84 = {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { briefSchema, draftSchema, type Review } from "../src/contract.ts";
 import { assemble, deliver, renderGuide } from "../src/deliver.ts";
-import { suzhou } from "../src/suzhou.ts";
+import { historicalGuide, suzhou } from "./fixtures/suzhou.ts";
 import { checkCommitments, checkGuide } from "../src/validate.ts";
 
 test("historical guide separates sessions, suggestions, reservations and repeat visits", () => {
@@ -10,7 +10,7 @@ test("historical guide separates sessions, suggestions, reservations and repeat 
   draftSchema.parse(draft);
   briefSchema.parse(brief);
   assert.deepEqual(checkGuide(suzhou), []);
-  const guide = assemble(suzhou, true);
+  const guide = historicalGuide(suzhou);
   const prose = renderGuide(guide);
   assert.match(prose, /历史模拟/);
   assert.match(prose, /模拟预约 09:00–10:00/);
@@ -48,7 +48,7 @@ test("8,150 possible ordered subsets include explicit empty choices without chan
       ),
     ];
   }
-  const guide = assemble(suzhou, true);
+  const guide = historicalGuide(suzhou);
   const [fri, sat, sun] = guide.groups.map((g) => subsets(g.pool));
   const plans = new Set<string>();
   for (const a of fri!)
@@ -158,6 +158,9 @@ test("interrupted delivery preserves local Markdown, resume completes JSON and n
   const ctx = {
     runId: "run-x",
     signal: new AbortController().signal,
+    get storage(): never {
+      throw new Error("Local delivery must not access the Loom Store");
+    },
     fs: {
       async stat({ path }: { path: string }) {
         return files.has(path) ? { type: "file" as const, size: 1 } : null;
@@ -184,15 +187,17 @@ test("interrupted delivery preserves local Markdown, resume completes JSON and n
   const invalid = altered((r) => r.draft.groups[0]!.selected.push("unknown"));
   assert.equal((await deliver(invalid, ctx)).data.status, "needs_revision");
   assert.equal(files.size, 0);
-  await assert.rejects(deliver(suzhou, ctx, true), /storage full/);
+  await assert.rejects(deliver(suzhou, ctx), /storage full/);
   assert.equal(files.size, 1);
   fail = false;
-  const first = await deliver(suzhou, ctx, true);
-  assert.equal(first.data.status, "saved");
+  const first = await deliver(suzhou, ctx);
+  const guide = JSON.parse(files.get("trip-guide-run-x/guide.json")!);
+  assert.equal(guide.example, false);
+  assert.deepEqual(first.data, { status: "saved", version: guide.version, issues: [] });
   assert.equal(files.size, 2);
-  assert.deepEqual(await deliver(suzhou, ctx, true), first);
+  assert.deepEqual(await deliver(suzhou, ctx), first);
   files.set("trip-guide-run-x/guide.md", "my edits");
-  await assert.rejects(deliver(suzhou, ctx, true), /保留/);
+  await assert.rejects(deliver(suzhou, ctx), /保留/);
   assert.equal(files.get("trip-guide-run-x/guide.md"), "my edits");
 });
 

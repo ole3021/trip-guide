@@ -1,0 +1,107 @@
+name: Release · Publish Loom to npm
+run-name: "Publish Loom · ${{ github.ref_name }} · ${{ github.sha }}"
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {contents: read}
+concurrency:
+  group: npm-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify Loom
+    uses: ./.github/workflows/verify.yml
+    with:
+      candidate: ${{ github.repository == 'ole3021/trip-guide' && github.ref == 'refs/heads/main' && vars.NPM_PUBLISH_ENABLED == 'true' }}
+
+  prepare:
+    name: Check public dependencies and installation
+    needs: verify
+    if: github.repository == 'ole3021/trip-guide' && github.ref == 'refs/heads/main' && vars.NPM_PUBLISH_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions: {contents: read, actions: read}
+    outputs:
+      upload: ${{ steps.plan.outputs.upload }}
+    env:
+      ARCHIVE: ${{ github.workspace }}/candidate/${{ needs.verify.outputs.filename }}
+      INTEGRITY: ${{ needs.verify.outputs.integrity }}
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v7
+        with: {node-version: '26.13.0', package-manager-cache: false}
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact }}
+          path: ${{ github.workspace }}/candidate
+          merge-multiple: true
+      - name: Check version, archive and public npm releases
+        id: plan
+        run: node scripts/release.ts plan "$ARCHIVE"
+      - name: Test the archive with public dependencies only
+        if: steps.plan.outputs.upload == 'true'
+        run: node scripts/verify-package.ts install "$ARCHIVE"
+
+  publish:
+    name: Publish to npm
+    needs: [verify, prepare]
+    if: needs.prepare.outputs.upload == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: npm
+    permissions: {contents: read, actions: read, id-token: write}
+    env:
+      ARCHIVE: ${{ github.workspace }}/candidate/${{ needs.verify.outputs.filename }}
+      INTEGRITY: ${{ needs.verify.outputs.integrity }}
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v7
+        with: {node-version: '26.13.0', package-manager-cache: false}
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact }}
+          path: ${{ github.workspace }}/candidate
+          merge-multiple: true
+      - name: Recheck the tested archive and npm after environment approval
+        id: plan
+        run: node scripts/release.ts plan "$ARCHIVE"
+      - name: Require the current main commit and publishing permission
+        if: steps.plan.outputs.upload == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENABLED: ${{ vars.NPM_PUBLISH_ENABLED }}
+        run: |
+          if [[ "$ENABLED" != true || "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error::Publishing requires main and NPM_PUBLISH_ENABLED=true"
+            exit 1
+          fi
+          head_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$GITHUB_SHA" != "$head_sha" ]]; then
+            echo "::error::main has changed since verification"
+            exit 1
+          fi
+      - name: Publish the tested archive with OIDC
+        if: steps.plan.outputs.upload == 'true'
+        run: npm publish "$ARCHIVE" --registry=https://registry.npmjs.org --access public --provenance --ignore-scripts
+
+  installation:
+    name: Verify npm installation
+    needs: [verify, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      INTEGRITY: ${{ needs.verify.outputs.integrity }}
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v7
+        with: {node-version: '26.13.0', package-manager-cache: false}
+      - name: Verify registry integrity, latest and a clean consumer
+        run: |
+          node scripts/release.ts published
+          node scripts/verify-package.ts published

@@ -8,7 +8,7 @@ export function visitIdea(idea: string, reservedEvidence?: string) {
   return party ? "预约范围为" + party + "。" + idea : idea;
 }
 
-export function projectGuide(review: Review, example = false): Omit<Guide, "version"> {
+export function projectGuide(review: Review): Omit<Guide, "version"> {
   const { brief, research, draft } = review;
   const { routes, ...content } = draft;
   const traffic = routeFacts(draft);
@@ -17,7 +17,7 @@ export function projectGuide(review: Review, example = false): Omit<Guide, "vers
   for (const id of routeSourceIds(draft)) refs.add(id);
   return {
     schemaVersion: 3,
-    example,
+    example: false,
     mode: brief.mode,
     ...(brief.dayCount !== undefined ? { dayCount: brief.dayCount } : {}),
     availability: "unknown" as const,
@@ -68,7 +68,7 @@ export function projectGuide(review: Review, example = false): Omit<Guide, "vers
         ...(req?.reserved
           ? {
               booking: {
-                basis: example ? ("simulated" as const) : ("user" as const),
+                basis: "user" as const,
                 ...(req.window ? { window: req.window } : {}),
               },
             }

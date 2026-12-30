@@ -5,7 +5,7 @@ import { decisionSchema, type EditorialReview, type Decision } from "../src/cont
 import { evaluateTiming } from "../src/decision-timing.ts";
 import { validationReport } from "../src/validation.ts";
 import { documentFindings } from "../src/validate.ts";
-import { suzhou } from "../src/suzhou.ts";
+import { suzhou } from "./fixtures/suzhou.ts";
 
 type Review = EditorialReview & { draft: Decision };
 function fixture(): Review {

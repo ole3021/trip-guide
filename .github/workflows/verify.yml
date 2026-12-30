@@ -1,0 +1,73 @@
+name: CI · Verify Loom
+run-name: "Verify Loom · ${{ github.event_name == 'pull_request' && format('PR #{0} · {1}', github.event.number, github.event.pull_request.title) || github.ref_name }}"
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      candidate:
+        type: boolean
+        default: false
+    outputs:
+      artifact:
+        value: ${{ jobs.verify.outputs.artifact }}
+      filename:
+        value: ${{ jobs.verify.outputs.filename }}
+      integrity:
+        value: ${{ jobs.verify.outputs.integrity }}
+
+permissions: {contents: read}
+
+jobs:
+  verify:
+    name: Merge checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      INTLOOM_SHA: 692f4aefaab77b32698954a06da404061b5299e2
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      filename: ${{ steps.pack.outputs.filename }}
+      integrity: ${{ steps.pack.outputs.integrity }}
+    steps:
+      - uses: actions/checkout@v7
+        with: {path: guide, persist-credentials: false}
+      # Keep PRs testable before the public 0.9.0 release.
+      - uses: actions/checkout@v7
+        with:
+          repository: ole3021/intloom
+          ref: ${{ env.INTLOOM_SHA }}
+          path: framework
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with: {node-version-file: framework/.node-version, package-manager-cache: false}
+      - uses: oven-sh/setup-bun@v2
+        with: {bun-version-file: framework/package.json}
+      - name: Prepare Intloom archives
+        working-directory: framework
+        # Intloom verifies its own checkout. GITHUB_SHA belongs to Trip Guide.
+        env:
+          VERIFY_SHA: ${{ env.INTLOOM_SHA }}
+        run: |
+          bun install --frozen-lockfile
+          INTLOOM_ARCHIVES_DIR="$RUNNER_TEMP/archives" bun run release:prepare --allow-pending --pack-only
+      - name: Check types, build the Loom and run the default entry
+        working-directory: guide
+        run: |
+          npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP"/archives/intloom-{cli,compiler,kernel,loom-sdk}-0.9.0.tgz
+          bun run check
+      - name: Pack dist and test an isolated installation
+        id: pack
+        working-directory: guide
+        run: node scripts/verify-package.ts pack "$RUNNER_TEMP/verified" "$RUNNER_TEMP/archives"
+      - name: Retain the verified npm archive
+        if: inputs.candidate
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: trip-guide-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verified/${{ steps.pack.outputs.filename }}
+          if-no-files-found: error
+          retention-days: 7

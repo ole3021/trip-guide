@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { briefSchema, type Decision } from "../src/contract.ts";
 import { applies } from "../src/evidence.ts";
-import { suzhou } from "../src/suzhou.ts";
+import { suzhou } from "./fixtures/suzhou.ts";
 import { checkDocument, checkGuide } from "../src/validate.ts";
 
 test("facts from one option cannot substantiate another option's conditions or named conclusions", () => {

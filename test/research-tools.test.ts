@@ -3,7 +3,7 @@ import test from "node:test";
 import type { CodeContext, JsonValue, StorageApi, WebApi } from "@intloom/loom-sdk";
 import { checkOffer, words } from "../src/review.ts";
 import { clean } from "../src/research.ts";
-import { suzhou } from "../src/suzhou.ts";
+import { suzhou } from "./fixtures/suzhou.ts";
 import {
   evidenceIndex,
   indexResearch,
@@ -77,11 +77,10 @@ function fixture() {
 test("each offer needs a receipt in its own repeat iteration and execution", async () => {
   const f = fixture();
   const offer = { context: "夜间接驳末班 20:30", question: "更喜欢哪边？" };
-  const answers = ["想拍照", "自驾", "住一晚", clean("20:30 前回去，旅客姓名：测试甲 /private")];
-  assert.match(answers[3]!, /\/private/);
+  const answers = ["想拍照", "自驾", "住一晚", clean("20:30 前回去，旅客姓名：测试甲")];
+  assert.match(answers[3]!, /20:30 前回去/);
   assert.doesNotMatch(answers[3]!, /测试甲/);
-  assert.doesNotMatch(clean("https://example.org/private"), /\/private/);
-  assert.match(clean("旅客姓名：测试甲 /private /stop"), /\/private \/stop/);
+  assert.match(clean("旅客姓名：测试甲 /stop"), /\/stop/);
   assert.doesNotMatch(clean("https://example.org/stop"), /\/stop/);
   const trip = {
     prompt: "比较两地",
@@ -338,7 +337,7 @@ test("query privacy and strict schemas prevent leaking user data or passing fabr
       false,
     );
   }
-  assert.equal(readEvidence.inputSchema.safeParse({ ids: ["../preferences"] }).success, false);
+  assert.equal(readEvidence.inputSchema.safeParse({ ids: ["../other-run"] }).success, false);
   assert.equal(
     readEvidence.inputSchema.safeParse({ ids: ["s1"], stepName: "review" }).success,
     false,

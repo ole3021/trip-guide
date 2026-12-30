@@ -3,20 +3,4 @@ name: Trip Guide
 description: Create a local guide with things to do, ways to change plans and sources to check.
 usage: standalone
 requireWorkDir: true
-entries:
-  main:
-    name: Plan a trip
-    description: Plan with a model and public research. With online sharing enabled, anyone with the link can view the guide. Start with /private to skip sharing.
-    entry: ./main.ts
-  sample:
-    name: Explore Suzhou offline
-    description: Create the historical three-day example without a model or network.
-    entry: ./sample.ts
-  preferences:
-    name: Manage local preferences
-    description: Inspect or change optional learning across trips. Off by default. No model required.
-    entry: ./preferences.ts
-  online:
-    name: Manage online guides
-    description: Enable automatic sharing with anyone holding the link, publish, update or delete a guide.
-    entry: ./online.ts
+entry: ./main.ts

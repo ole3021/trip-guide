@@ -28,7 +28,7 @@ const feeGoal =
 const declinedFee =
   /(?:不(?:用|想|要|必|谈|在意|关心|考虑|需要)|别|省略|忽略|无需).{0,10}(?:价格|省钱|比价|低消|收费|费用|续水|便宜|预算)|(?:价格|费用).{0,5}(?:无所谓|不重要|不用)/iu;
 
-export function reviewAdvice({ brief, draft, topics = [], notes = [], words = [] }: Review) {
+export function reviewAdvice({ brief, draft, notes = [], words = [] }: Review) {
   const issues: Finding[] = [];
   const issue = reporter(issues);
   const current = [...notes, ...words].join("\n");
@@ -41,9 +41,7 @@ export function reviewAdvice({ brief, draft, topics = [], notes = [], words = []
       refillRequest,
     );
   const feeRequest = clauses.find((s) => feeGoal.test(s) || declinedFee.test(s));
-  const wantsCost = feeRequest
-    ? !declinedFee.test(feeRequest)
-    : topics.some((t) => t.includes("总价"));
+  const wantsCost = feeRequest && !declinedFee.test(feeRequest);
   const savingRequest = clauses.find((s) =>
     /比价|省钱|便宜|省预算|性价比|经济实惠|控制预算|save money|cheapest/iu.test(s),
   );

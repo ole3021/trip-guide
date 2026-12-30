@@ -26,13 +26,11 @@ export function clean(s: string) {
     .map((part) => (privateClause(part) ? "[已隐藏私人信息]" : part))
     .join("")
     .trim();
-  // Controls in a redacted clause still apply. Ignore URL paths.
-  const original = withoutLinks.normalize("NFKC");
-  const controls = ["/private", "/stop"].filter((command) => {
-    const pattern = new RegExp(command + "\\b", "iu");
-    return pattern.test(original) && !pattern.test(cleaned);
-  });
-  return [...controls, cleaned].join(" ");
+  // A stop request in a redacted clause still applies. Ignore URL paths.
+  const stop = /\/stop\b/iu;
+  return stop.test(withoutLinks.normalize("NFKC")) && !stop.test(cleaned)
+    ? "/stop " + cleaned
+    : cleaned;
 }
 
 export const isGazetteer = (path: string) => /\.places\.json$/i.test(path);

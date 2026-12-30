@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { editGuide, editionSchema } from "../src/edition.ts";
 import { auditInput, auditIssues } from "../src/audit.ts";
 import { unreadSources } from "../src/review.ts";
-import { suzhou } from "../src/suzhou.ts";
+import { suzhou } from "./fixtures/suzhou.ts";
 import { validationReport } from "../src/validation.ts";
 import type { EditorialReview } from "../src/contract.ts";
 
