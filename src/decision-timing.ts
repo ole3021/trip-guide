@@ -1,3 +1,4 @@
+import { modeLimits, categories, categoryDurations, categorySummary, duration } from "./budgets.ts";
 import type { WorkflowView } from "@intloom/loom-sdk";
 import type { Brief, Decision, EditorialReview, Timing } from "./contract.ts";
 import { applies, clockText } from "./evidence.ts";
@@ -12,40 +13,9 @@ const clock = (t?: string) => (t === undefined ? undefined : minutes(t));
 const cap = (a?: number, b?: number) =>
   a === undefined ? b : b === undefined ? a : Math.min(a, b);
 
-function duration(lo: number, hi: number | null) {
-  if (hi === null) return "下限 " + lo + " 分钟，上限待核";
-  return (hi === lo ? String(lo) : lo + "–" + hi) + " 分钟";
-}
-
 export function gateLines(timing?: Input<Timing>) {
   const gate = timing?.gate;
   return gate ? ["采用前核对 · " + gate.check, "条件不符 · " + gate.fallback] : [];
-}
-
-const categories = {
-  driving: "纯驾驶",
-  walking: "步行",
-  cycling: "骑行",
-  transit: "乘车船等交通",
-  activity: "活动",
-  rest: "餐休",
-  waiting: "单列等候",
-  buffer: "预留缓冲",
-};
-
-// Add only explicit durations. Forced waits before a service belong to the
-// elapsed chain, never to the mode of travel that follows them.
-function categoryDurations({ steps }: Input<Timing>) {
-  const totals = new Map<keyof typeof categories, { min: number; max: number | null }>();
-  for (const { category, minMinutes, maxMinutes } of steps) {
-    if (!category) continue;
-    const previous = totals.get(category) ?? { min: 0, max: 0 };
-    totals.set(category, {
-      min: previous.min + minMinutes,
-      max: previous.max === null || maxMinutes === null ? null : previous.max + maxMinutes,
-    });
-  }
-  return totals;
 }
 
 // Even without clocks, consecutive events give a measurable feasibility test.
@@ -54,6 +24,7 @@ function eventBudgets({ steps, from, to }: Input<Timing>) {
   if (!steps.some((s) => s.anchor)) return [];
   const lines: string[] = [];
   let previous = steps[0]?.anchor ?? from;
+  let start = 0;
   let low = 0,
     high = 0,
     open = false;
@@ -71,6 +42,21 @@ function eventBudgets({ steps, from, to }: Input<Timing>) {
         duration(low, high) +
         (open ? "，另加待核段超出下限的用时" : ""),
     );
+    // The end of an activity is often earlier than packing up or leaving.
+    // Carry all intervening segments to the next actual milestone.
+    if (steps[i + 1]?.anchor) {
+      const remaining = steps.slice(start, i + 1);
+      for (const [j, step] of remaining.entries()) {
+        if (step.category !== "activity" || j === remaining.length - 1) continue;
+        const tail = remaining.slice(j + 1);
+        const known = tail.reduce((sum, x) => sum + x.minMinutes, 0);
+        const upper = tail.some((x) => x.maxMinutes === null)
+          ? null
+          : tail.reduce((sum, x) => sum + x.maxMinutes!, 0);
+        lines.push(step.label + "结束 → " + next + " · 后续全部环节 " + duration(known, upper));
+      }
+    }
+    start = i + 1;
     previous = next;
     low = high = 0;
     open = false;
@@ -202,6 +188,30 @@ export function evaluateTiming(brief: Input<Brief>, timing: Input<Timing>) {
     }
     lines.push("现场用时 " + duration(span.lower, span.upper));
   }
+  let cause: string | undefined;
+  const active = modeLimits(full);
+  if (active.length && steps.some((s) => !s.category))
+    issues.push("有累计交通上限时，试算中每个区段都须分类");
+  const totals = categoryDurations(steps);
+  for (const { mode, max } of active) {
+    const total = totals.get(mode);
+    if (!total) continue;
+    lines.push(categories[mode] + "累计上限 " + max + " 分钟");
+    const exceeded = total.min > max;
+    if (
+      status === "impossible" ||
+      (!exceeded && (status !== "estimated" || (total.max !== null && total.max <= max)))
+    )
+      continue;
+    const value = exceeded ? total.min : total.max;
+    cause = categories[mode] + "累计";
+    status = exceeded ? "impossible" : "conditional";
+    firstIssue = {
+      id: String(steps.length),
+      reason: "latest_finish",
+      shortfallMinutes: value === null ? null : value - max,
+    };
+  }
   const conflict = status === "impossible";
   // A later estimate does not undo a conflict already proved at a prior gate.
   const proof =
@@ -227,16 +237,13 @@ export function evaluateTiming(brief: Input<Brief>, timing: Input<Timing>) {
       " · 全程用时 " +
       duration(lower, upper),
   );
-  const subtotals = Array.from(
-    categoryDurations(timing),
-    ([category, { min, max }]) => categories[category] + " " + duration(min, max),
-  );
-  if (subtotals.length) lines.push("分项试算（已计入全程） · " + subtotals.join(" · "));
+  const subtotals = categorySummary(timing.steps);
+  if (subtotals) lines.push("分项试算（已计入全程） · " + subtotals);
   if (start !== undefined) lines.push("从 " + at(origin) + " 起算");
   if (firstIssue) {
     const s = steps[Number(firstIssue.id) - 1]!;
     lines.push(
-      s.label +
+      (cause ?? s.label) +
         (firstIssue.shortfallMinutes === null
           ? "用时未定，后续仅列下限"
           : (conflict ? "至少超出 " : "可能超出 ") + firstIssue.shortfallMinutes + " 分钟") +
@@ -366,7 +373,7 @@ export function supportedGate(t: Input<Timing>) {
   }
   const unbounded = ["全程", "全天", "总耗时", "in total"];
   const openChain = t.steps.some((s) => s.maxMinutes === null);
-  for (const [category, { min, max }] of categoryDurations(t)) {
+  for (const [category, { min, max }] of categoryDurations(t.steps)) {
     if (max === null) {
       lower.add(min);
       unbounded.push(categories[category]);

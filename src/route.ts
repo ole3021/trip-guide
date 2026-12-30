@@ -1,3 +1,4 @@
+import { categories, categorySummary } from "./budgets.ts";
 import type { WorkflowView } from "@intloom/loom-sdk";
 import type { z } from "zod";
 import type { Brief, Draft, Page, Review, Route, outlineSchema } from "./contract.ts";
@@ -86,6 +87,8 @@ export function routeAdvice(route: Input<Route>, draft: Input<Draft>) {
   const lines = [
     "原路线 " + route.start + " → " + route.end + "。调整活动后需重新核对交通和时间。",
   ];
+  const movement = categorySummary(route.legs);
+  if (movement) lines.push("分项转场预算（已计入原路线，不含停留） · " + movement);
   if (route.legs.some((leg) => leg.notBefore))
     lines.push("首班前到达须等候。能推迟出发时可减少等候，提前结束上一项不能让首班提前。");
   function activityName(id: string) {
@@ -97,6 +100,7 @@ export function routeAdvice(route: Input<Route>, draft: Input<Draft>) {
     const basis = leg.basis === "unknown" ? "条件待核，暂留" : "预计";
     const anchor = leg.before ? activityName(leg.before) + "前，" : "";
     const note = [
+      leg.category && categories[leg.category],
       leg.notBefore && "最早 " + leg.notBefore + " 出发",
       leg.departBy && "最晚 " + leg.departBy + " 出发",
       leg.condition,
@@ -124,6 +128,77 @@ export function routeAdvice(route: Input<Route>, draft: Input<Draft>) {
     lines.push("精简路线可略过" + names.join("、") + "。" + route.reduced.condition);
   }
   return lines.join("\n");
+}
+
+const first =
+  /首班|第一班|最早(?:\s*\d{1,2}:\d{2}\s*)?(?:出发|发车|开行)|first (?:bus|train|shuttle|ferry)|earliest departure/iu;
+const last = /末班|最后一班|last (?:bus|train|shuttle|ferry)/iu;
+const service =
+  /首班|末班|第一班|最后一班|班次|班车|接驳|公交|列车|高铁|火车|地铁|巴士|索道|缆车|轮渡|渡船|班船|航班|时刻表|运营|开行|停运|官方|公告|规定|\b(?:bus|train|shuttle|ferry|flight|tram|timetable)\b/iu;
+
+// A published table may pair a service name and a clock without a verb.
+const serviceTime =
+  /(?:班车|接驳车?|列车|巴士|航班|轮渡|渡船|班船|\b(?:bus|train|shuttle|ferry|flight|tram)\b)\s*(?:时间|at\b)?\s*[:：]?\s*\d\d:\d\d\s*$/iu;
+
+// Keep a bare clock beside a service label ("末班车，18:00"). A personal
+// departure and a warning about a connection can share the same sentence.
+function serviceClauses(text: string) {
+  // Normalize after splitting. Converting “6 pm.” consumes its period.
+  return text
+    .split(/[。；;\n]|\.(?=\s|$)/u)
+    .map(clockText)
+    .flatMap((sentence) => {
+      // A list of otherwise unlabelled clocks still belongs to the service.
+      const parts = sentence.split(/[，,](?!\s*\d\d:\d\d\s*(?:[，,]|$))/u);
+      const detached = parts.some(
+        (part) =>
+          (service.test(part) || transportSchedule.test(part)) &&
+          !/\d\d:\d\d/u.test(part) &&
+          !/防|避免|以免|留出|预留|核实|核对|确认|错过|赶不上/u.test(part),
+      );
+      if (detached) return [sentence];
+      return parts.filter((part) => {
+        if (service.test(part) || (part.match(/\d\d:\d\d/gu)?.length ?? 0) > 1) return true;
+        const personal =
+          /建议|计划|倒推|务必|请于|自驾|驾车|驾驶|开车从|从(?:酒店|住处|住宿|停车场)/u.test(part);
+        return !personal || !/出发|动身|发车|上路|返程/u.test(part);
+      });
+    });
+}
+
+// A time alone cannot prove a timetable. In particular, opening hours or
+// the last departure cannot substantiate a first departure at the same time.
+export function timetable(text: string) {
+  return serviceClauses(text).flatMap((part) => {
+    const firstAt = part.search(first);
+    const lastAt = part.search(last);
+    if (
+      firstAt < 0 &&
+      lastAt < 0 &&
+      !serviceTime.test(part) &&
+      !/发车|开车时间|班次|停运|\bdepart(?:s|ures?)?\b/iu.test(part) &&
+      !(
+        service.test(part) &&
+        /出发|始发|开出|启航|起飞|时刻表|\b(?:leaves?|sails?|timetable)\b/iu.test(part)
+      )
+    )
+      return [];
+    const times = part.match(/\d\d:\d\d/gu) ?? [];
+    return times.map((time, i) => ({
+      time,
+      firstService: firstAt >= 0 && (lastAt < 0 || i === (firstAt < lastAt ? 0 : times.length - 1)),
+      lastService: lastAt >= 0 && (firstAt < 0 || i === (lastAt < firstAt ? 0 : times.length - 1)),
+    }));
+  });
+}
+
+export function corroborates(text: string, claim: ReturnType<typeof timetable>[number]) {
+  return timetable(text).some(
+    (row) =>
+      row.time === claim.time &&
+      (!claim.firstService || row.firstService) &&
+      (!claim.lastService || row.lastService),
+  );
 }
 
 export function routeFindings(
@@ -161,52 +236,33 @@ export function routeFindings(
             a.facts.map((fact) => ({ fact, notBefore: undefined, departBy: undefined })),
           )
         : legs;
-    const first =
-      /首班|第一班|最早(?:\s*\d{1,2}:\d{2}\s*)?(?:出发|发车|开行)|first (?:bus|train|shuttle)|earliest departure/iu;
-    const last = /末班|最后一班|last (?:bus|train|shuttle)/iu;
-    for (const part of texts.flatMap((text) => clockText(text).split(/[。；;\n]/u))) {
-      const firstAt = part.search(first);
-      const lastAt = part.search(last);
-      if (firstAt < 0 && lastAt < 0 && !transportSchedule.test(part)) continue;
-      const times = part.match(/\d\d:\d\d/gu) ?? [];
-      for (const [i, time] of times.entries()) {
-        // A source can state both boundaries in one sentence, in either order.
-        const firstService =
-          firstAt >= 0 && (lastAt < 0 || i === (firstAt < lastAt ? 0 : times.length - 1));
-        const lastService =
-          lastAt >= 0 && (firstAt < 0 || i === (lastAt < firstAt ? 0 : times.length - 1));
-        const matches = references.filter(
-          ({ fact }) =>
-            fact &&
-            (transportSchedule.test(fact.claim) ||
-              first.test(fact.claim) ||
-              last.test(fact.claim)) &&
-            sources.get(fact.sourceId)?.lookup !== "experience" &&
-            clockText(fact.quote).includes(time) &&
-            clockText(fact.claim).includes(time),
+    for (const claim of texts.flatMap(timetable)) {
+      const { time, firstService, lastService } = claim;
+      const matches = references.filter(
+        ({ fact }) =>
+          fact &&
+          sources.get(fact.sourceId)?.lookup !== "experience" &&
+          corroborates(fact.claim, claim) &&
+          corroborates(fact.quote, claim),
+      );
+      if (!matches.length)
+        issue(
+          detail ? "route_clock" : "route_timetable",
+          "正式交通时刻须有对应原文，时间建议请与班次事实分开",
+          objects,
+          { time },
         );
-        if (!matches.length)
-          issue(
-            detail ? "route_clock" : "route_timetable",
-            "正式交通时刻须有对应原文，时间建议请与班次事实分开",
-            objects,
-            { time },
-          );
-        if (brief.mode !== "free" && firstService && !matches.some((l) => l.notBefore === time))
-          issue(
-            "route_first_service",
-            "首班时刻须保留在交通事实并用 notBefore 校验最早出发时间",
-            objects,
-            { time },
-          );
-        if (brief.mode !== "free" && lastService && !matches.some((l) => l.departBy === time))
-          issue(
-            "route_deadline",
-            "末班时刻须保留在交通事实并用 departBy 校验最晚出发时间",
-            objects,
-            { time },
-          );
-      }
+      if (brief.mode !== "free" && firstService && !matches.some((l) => l.notBefore === time))
+        issue(
+          "route_first_service",
+          "首班时刻须保留在交通事实并用 notBefore 校验最早出发时间",
+          objects,
+          { time },
+        );
+      if (brief.mode !== "free" && lastService && !matches.some((l) => l.departBy === time))
+        issue("route_deadline", "末班时刻须保留在交通事实并用 departBy 校验最晚出发时间", objects, {
+          time,
+        });
     }
   }
   checkTimes(
@@ -254,12 +310,27 @@ export function routeFindings(
       issue("route_end", "须列出离场至住宿或返程各段，仅确实止于最后一站时声明 endAtLastStop", [
         groupId,
       ]);
+    // A partial mode total is misleading, especially when the return leg is missing.
+    const grouped = legs.some((l) => l.category);
     const incoming = new Map<string, number>();
     const walking = new Map<string, number>();
     let prior = 0;
     for (const [index, leg] of legs.entries()) {
       const { before, minMinutes, maxMinutes, walkingMinutes, fact, basis } = leg;
       const objects = [groupId, "leg-" + (index + 1)];
+      const movement = leg.kind === "travel" || leg.kind === "shuttle";
+      if (
+        grouped &&
+        (movement !== !!leg.category ||
+          (leg.kind === "shuttle" && leg.category !== "transit") ||
+          (leg.category !== "walking" && walkingMinutes) ||
+          (leg.category === "walking" && walkingMinutes !== maxMinutes))
+      )
+        issue(
+          "route_category",
+          "按方式合计时，全部移动段须分类，接驳用 transit，步行单列并计入步行上限，餐休等候另列",
+          objects,
+        );
       const position = before ? selected.indexOf(before) : selected.length;
       if (position < prior)
         issue("route_order", "区段须按首选顺序绑定本组安排，离场段放最后", objects);
@@ -288,21 +359,16 @@ export function routeFindings(
         objects,
         true,
       );
-      if (
-        leg.notBefore &&
-        (!fact ||
-          !clockText(fact.quote).includes(leg.notBefore) ||
-          !clockText(fact.claim).includes(leg.notBefore))
-      )
+      // Operational bounds become public departure times even when the
+      // author never mentions a timetable in free text.
+      const departure = (time: string) =>
+        fact &&
+        [fact.claim, fact.quote].every((text) => timetable(text).some((row) => row.time === time));
+      if (leg.notBefore && !departure(leg.notBefore))
         issue("route_first_service", "最早出发时刻须保留在交通事实及对应原文中", objects);
       if (leg.notBefore && leg.departBy && leg.notBefore > leg.departBy)
         issue("route_service_window", "同段最早出发不能晚于最晚出发", objects);
-      if (
-        leg.departBy &&
-        (!fact ||
-          !clockText(fact.quote).includes(leg.departBy) ||
-          !clockText(fact.claim).includes(leg.departBy))
-      )
+      if (leg.departBy && !departure(leg.departBy))
         issue("route_deadline", "最晚出发时刻须保留在交通事实及对应原文中", objects);
       if (fact) {
         const page = sources.get(fact.sourceId);

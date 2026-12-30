@@ -121,6 +121,11 @@ export const briefSchema = z.strictObject({
         .optional()
         .describe("用户明确的整段可用分钟，含移动时间，无须虚构起止时刻"),
       maxWalkingMinutes: minutes.optional(),
+      maxDrivingMinutes: minutes
+        .optional()
+        .describe("仅明确的全日或整条路线累计纯驾驶硬上限，不用于单程或连续驾驶"),
+      maxCyclingMinutes: minutes.optional().describe("全日或整条路线累计骑行转场硬上限"),
+      maxTransitMinutes: minutes.optional().describe("全日或整条路线累计乘车船硬上限，不含等待"),
     }),
   ),
   overview: text.max(160).describe("仅公开地名、时令、节庆展览和年份"),
@@ -190,6 +195,10 @@ const route = z.strictObject({
     z.strictObject({
       kind: z.enum(["travel", "parking", "shuttle", "wait", "meal", "rest", "buffer"]),
       label: text.describe("公开区段与具体方式"),
+      category: z
+        .enum(["driving", "walking", "cycling", "transit"])
+        .optional()
+        .describe("纯移动段的交通方式。核算分项时将同组 travel、shuttle 全部分类，餐休与等待分开"),
       before: id.optional().describe("计入此首选的转场，省略则为最后一站之后"),
       minMinutes: minutes,
       maxMinutes: minutes.min(1),

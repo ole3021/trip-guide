@@ -5,13 +5,16 @@ import { credential, privateData, privateLabel, publicSource, safeText } from ".
 export { publicSource, safeText } from "./public.ts";
 
 const credentialValue = new RegExp(
-  credential.source + String.raw`\s*(?:是|为|is\b)?\s*[:：=]?\s*#?\s*["'“]?[a-z\d][\w+./=@#-]*(?:[ \t]+\d+(?![\w:：./-]))*["'”]?`,
+  credential.source +
+    String.raw`\s*(?:是|为|is\b)?\s*[:：=]?\s*#?\s*["'“]?[a-z\d][\w+./=@#-]*(?:[ \t]+\d+(?![\w:：./-]))*["'”]?`,
   "giu",
 );
 
 function privateClause(part: string) {
   const normalized = part.normalize("NFKC");
-  return credential.test(normalized) || privateData.test(normalized) || privateLabel.test(normalized);
+  return (
+    credential.test(normalized) || privateData.test(normalized) || privateLabel.test(normalized)
+  );
 }
 
 export function clean(s: string) {
@@ -61,6 +64,7 @@ type ResearchContext = Pick<CodeContext, "web" | "signal"> & { storage: Pick<Sto
 type Lookup = NonNullable<Page["lookup"]>;
 type Collection<T> = Omit<Research, "pages"> & { pages: T[] };
 export const researchBudget = 20;
+export const explorationBudget = 4;
 const noPages = "没有可核对的原文，开放、费用、场次和预约规则均待确认";
 const stopSearching = new Set([
   "not_configured",
@@ -69,6 +73,26 @@ const stopSearching = new Set([
   "rate_limited",
 ]);
 
+// Some providers return HTTP error documents, challenge pages or empty site
+// shells as successful reads. Keep short rules usable, and never rewrite a
+// page that passes this check. The verifier needs its original wording.
+const blocked =
+  /^(?:[45]\d\d\b\s*[-:：]?\s*)?(?:internal (?:server )?error|bad gateway|access denied|forbidden(?=\s*$)|page not found|not found|just a moment|checking your browser|verify (?:that )?you are human|(?:please )?(?:enable|turn on) javascript|you need to enable javascript|访问受限|拒绝访问|请完成安全验证|请开启javascript|页面不存在|该页面无法访问)/iu;
+const navigation =
+  /^(?:[\s*#|·>»/\-]|首页|导航|资讯|搜索|登录|注册|网站地图|联系我们|返回顶部|home\b|menu\b|search\b|sign in\b|log in\b|skip to (?:main )?content\b)+$/iu;
+
+export function contentLine(line: string) {
+  return /[\p{L}\p{N}]/u.test(line) && !navigation.test(line) && !blocked.test(line);
+}
+
+function hasBody(text: string) {
+  const lines = text
+    .trim()
+    .split(/\r?\n/u)
+    .map((s) => s.trim());
+  return !blocked.test(lines[0]!) && lines.some(contentLine);
+}
+
 export async function researchTrip(
   brief: Pick<Brief, "overview" | "focus" | "experience"> & { priority?: string[] },
   context: ResearchContext,
@@ -76,7 +100,8 @@ export async function researchTrip(
   restart = false,
   reserve = 0,
 ): Promise<Research> {
-  const limit = researchBudget - reserve;
+  const exploring = !previous && brief.focus.length === 0;
+  const limit = Math.min(researchBudget - reserve, exploring ? explorationBudget : researchBudget);
   const queries = new Map<string, Lookup>();
   if (!previous || restart) queries.set(brief.overview, "overview");
   const experience = new Set(brief.experience);
@@ -92,7 +117,7 @@ export async function researchTrip(
   for (const q of references.slice(slots)) queries.set(q, "reference");
   return collectPages(queries, context, previous, {
     limit,
-    exploring: !previous && brief.focus.length === 0,
+    exploring,
     restart,
     project: (page) => page,
   });
@@ -201,43 +226,63 @@ export async function collectPages<T extends Omit<Page, "text">>(
     check.status = "no_page";
     topics.push({ lookup, urls, check });
   }
-  const seen = new Set(pages.map((page) => page.url));
+  const known = new Map(pages.map((page) => [page.url, page]));
+  const attempted = new Set(known.keys());
   const maxPages = exploring ? 2 : 12;
   const hosts = new Set(pages.map((page) => new URL(page.url).hostname));
-  // One page per topic before spending the remaining requests on additional sources.
-  for (let pass = 0; pass < 2; pass++) {
-    for (const { lookup, urls, check } of topics) {
-      context.signal.throwIfAborted();
-      if (unavailable) {
-        if (!check.sourceIds.length) check.status = "unavailable";
-        continue;
-      }
-      const choices = urls.filter((candidate) => !seen.has(candidate));
-      const distinct = choices.find((candidate) => !hosts.has(new URL(candidate).hostname));
-      const url = (pass ? distinct : undefined) ?? choices[0];
-      if (!url || seen.size >= maxPages || requests >= limit) continue;
-      requests++;
-      await beforeRequest?.(requests, sequence);
-      seen.add(url);
-      const page = await context.web.read({ url, maxChars: 5500 });
-      if (page.status !== "ok") {
-        unavailable = stopSearching.has(page.status);
-        check.status = unavailable ? "unavailable" : "failed";
-        if (page.status === "not_configured") gaps.add("未配置网页检索，仅提供游玩建议。");
-        diagnostics.add("页面未能读取 · " + page.status);
-        continue;
-      }
-      if (!publicSource(page.url) || !page.text.trim()) {
-        diagnostics.add("页面缺少可引用的公开正文");
-        continue;
-      }
-      if (pages.some((p) => p.url === page.url)) continue;
-      hosts.add(new URL(page.url).hostname);
-      const id = "s" + ++sequence;
-      await context.storage.set("source-" + id, page);
-      check.sourceIds.push(id);
-      pages.push(
-        project(
+  type Topic = (typeof topics)[number];
+  function sources({ urls, lookup }: Topic) {
+    const ids = new Set<string>();
+    for (const url of urls) {
+      const p = known.get(url);
+      // Discovery by a different route cannot promote a visitor report to a rule.
+      if (p && p.lookup === lookup) ids.add(p.id);
+    }
+    return [...ids];
+  }
+  const canRead = () => !unavailable && requests < limit && pages.length < maxPages;
+  // Give each topic a turn. Retry gaps before collecting a second source for
+  // any covered topic. Failed attempts cost requests, never usable page slots.
+  for (const count of [1, 2]) {
+    let progress = true;
+    while (progress && canRead()) {
+      progress = false;
+      for (const topic of topics) {
+        context.signal.throwIfAborted();
+        if (!canRead()) break;
+        if (sources(topic).length >= count) continue;
+        const { lookup, urls, check } = topic;
+        const choices = urls.filter((candidate) => !attempted.has(candidate));
+        const distinct = choices.find((candidate) => !hosts.has(new URL(candidate).hostname));
+        const url = (count === 2 ? distinct : undefined) ?? choices[0];
+        if (!url) continue;
+        progress = true;
+        attempted.add(url);
+        requests++;
+        await beforeRequest?.(requests, sequence);
+        const page = await context.web.read({ url, maxChars: 5500 });
+        if (page.status !== "ok") {
+          unavailable = stopSearching.has(page.status);
+          check.status = unavailable ? "unavailable" : "failed";
+          if (page.status === "not_configured") gaps.add("未配置网页检索，仅提供游玩建议。");
+          diagnostics.add("页面未能读取 · " + page.status);
+          continue;
+        }
+        if (!publicSource(page.url) || !hasBody(page.text)) {
+          check.status = "failed";
+          diagnostics.add("页面缺少可引用的公开正文");
+          continue;
+        }
+        attempted.add(page.url);
+        const prior = known.get(page.url);
+        if (prior) {
+          known.set(url, prior);
+          continue;
+        }
+        hosts.add(new URL(page.url).hostname);
+        const id = "s" + ++sequence;
+        await context.storage.set("source-" + id, page);
+        const saved = project(
           {
             id,
             lookup,
@@ -248,15 +293,18 @@ export async function collectPages<T extends Omit<Page, "text">>(
             text: page.text,
           },
           check.query,
-        ),
-      );
+        );
+        pages.push(saved);
+        known.set(page.url, saved);
+        known.set(url, saved);
+      }
     }
   }
-  for (const { urls, check } of topics) {
-    for (const p of pages) {
-      if (urls.includes(p.url) && !check.sourceIds.includes(p.id)) check.sourceIds.push(p.id);
-    }
+  for (const topic of topics) {
+    const { check } = topic;
+    check.sourceIds = sources(topic);
     if (check.sourceIds.length) check.status = "read";
+    else if (unavailable) check.status = "unavailable";
   }
   if (pages.length) gaps.delete(noPages);
   else if (!exploring || unavailable) gaps.add(noPages);

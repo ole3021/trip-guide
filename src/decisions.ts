@@ -45,6 +45,19 @@ export type Change = {
   quote: string;
 };
 
+// Count actual offers by stable decision, even when the questions were reworded.
+// This is a prompt for reassessment, never evidence of permission.
+export function priorChoices(trip: Conversation) {
+  const offers = new Map<string, string[]>();
+  for (const turn of trip.turns ?? [])
+    for (const group of turn.optionGroups ?? []) {
+      const seen = offers.get(group.id) ?? [];
+      seen.push(turn.turnId);
+      offers.set(group.id, seen);
+    }
+  return Array.from(offers, ([need, turns]) => ({ need, turns }));
+}
+
 function present(view: View, needs: Needs) {
   const candidates = view ? [view.primary, ...view.comparisons] : [];
   const context = candidates.map((s, i) => "方案" + (i + 1) + " · " + s);
@@ -59,7 +72,9 @@ function present(view: View, needs: Needs) {
       known &&
       !(
         selectable.includes(known.task) &&
-        (known.decision === "unresolved" || known.decision === "preference")
+        (known.decision === "unresolved" ||
+          (known.decision === "preference" &&
+            (known.origin === "prompt" || known.origin === "notes")))
       )
     )
       continue;
@@ -207,6 +222,9 @@ function numberedLimits({ limits, dates, dayCount }: Brief) {
       return {
         maxMinutes: Math.min(...active.map((l) => l.maxMinutes ?? Infinity)),
         maxWalkingMinutes: Math.min(...active.map((l) => l.maxWalkingMinutes ?? Infinity)),
+        maxDrivingMinutes: Math.min(...active.map((l) => l.maxDrivingMinutes ?? Infinity)),
+        maxCyclingMinutes: Math.min(...active.map((l) => l.maxCyclingMinutes ?? Infinity)),
+        maxTransitMinutes: Math.min(...active.map((l) => l.maxTransitMinutes ?? Infinity)),
         start:
           active
             .map((l) => l.available?.start ?? "")

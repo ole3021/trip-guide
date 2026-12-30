@@ -482,3 +482,44 @@ test("one compound input does not establish two independent durations", () => {
     }
   }
 });
+
+test("a cumulative mode limit applies across breaks, without capping the whole day", () => {
+  const r = conditional(),
+    t = time(r);
+  t.steps = [
+    { label: "去程", category: "cycling", basis: "estimate", minMinutes: 20, maxMinutes: 30 },
+    { label: "休息", category: "rest", basis: "estimate", minMinutes: 60, maxMinutes: 80 },
+    { label: "返程", category: "cycling", basis: "estimate", minMinutes: 15, maxMinutes: 20 },
+  ];
+  const check = (maxCyclingMinutes: number) => {
+    r.brief.limits = [{ maxCyclingMinutes }];
+    return evaluateTiming(r.brief, t);
+  };
+  assert.equal(check(50).metrics.status, "estimated");
+  assert.equal(check(45).metrics.status, "conditional");
+  assert.equal(check(30).metrics.status, "impossible");
+  assert.match(check(30).lines.join(""), /骑行累计至少超出 5 分钟/);
+  delete t.steps[0]!.category;
+  assert.match(check(30).issues.join(""), /分类/);
+});
+
+test("a cutoff after an activity includes meals and packing before the next event", () => {
+  const r = conditional(),
+    t = time(r);
+  r.brief.limits = [];
+  t.steps = [
+    { label: "制作", category: "activity", basis: "estimate", minMinutes: 40, maxMinutes: 50 },
+    { label: "用餐", category: "rest", basis: "estimate", minMinutes: 30, maxMinutes: 40 },
+    { label: "整理材料", basis: "estimate", minMinutes: 10, maxMinutes: 15 },
+    { label: "乘船", anchor: "开船", basis: "estimate", minMinutes: 30, maxMinutes: 30 },
+  ];
+  assert.match(
+    evaluateTiming(r.brief, t).lines.join(""),
+    /制作结束 → 开船 · 后续全部环节 40–55 分钟/,
+  );
+  t.steps[2]!.maxMinutes = null;
+  assert.match(
+    evaluateTiming(r.brief, t).lines.join(""),
+    /制作结束 → 开船 · 后续全部环节 下限 40 分钟，上限待核/,
+  );
+});

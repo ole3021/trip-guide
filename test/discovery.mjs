@@ -289,7 +289,8 @@ export async function discovery({
   replies.push(
     { requests: initial.requests.map((n) => ({ ...n, open: false })) },
     route,
-    advice,
+    only,
+    { outline },
     route,
     unknown,
     timed,
@@ -297,6 +298,7 @@ export async function discovery({
   );
   const runRoute = await run("main", "--prompt", prompt + "，坐火车，第二天全程不超过300分钟");
   const unresolved = await respond(runRoute.runId, "删掉次要项目", /490.*300/);
+  assert.ok(requests.some((request) => request.includes("只补 outline")));
   assert.equal(unresolved.outcome.value.data.status, "saved");
   assert.equal(unresolved.outcome.files.length, 1);
   assert.equal(unresolved.outcome.value.data.publication, undefined);
