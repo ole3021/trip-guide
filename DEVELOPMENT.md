@@ -4,6 +4,8 @@ Trip Guide uses the Intloom 0.9.0 web API. Use macOS or Linux and Node.js 26.4 o
 
 ## Build with local archives
 
+[CI · Quick Checks](.github/workflows/check.yml) runs for each pull request. You can also start it manually. The **Verify package and Loom entries** job runs `bun run check` and tests the packed Loom in a separate consumer directory.
+
 Run the following in Bash from this repository. This keeps the toolchain pinned while 0.9.0 is awaiting release. If you already have the four framework archives from that revision, set `archives` to their directory and skip the framework build.
 
 ```bash
