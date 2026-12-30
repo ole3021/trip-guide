@@ -3,7 +3,7 @@ import { z } from "@intloom/loom-sdk/zod";
 import { text, type EditorialReview } from "./contract.ts";
 import type { Conversation } from "./decisions.ts";
 import { indexResearch, readEvidence } from "./research-tools.ts";
-import { timingLines, gateLines } from "./decision-timing.ts";
+import { optionTiming, gateLines } from "./decision-timing.ts";
 import { validateTrip } from "./validation.ts";
 import { visitIdea } from "./projection.ts";
 import { assemble } from "./deliver.ts";
@@ -79,7 +79,7 @@ function targets({ draft, brief, research }: Candidate) {
           o.name,
           o.tradeoff,
           o.condition,
-          ...timingLines(brief, o.timing),
+          ...(optionTiming(brief, draft, i)?.lines ?? []),
           ...o.facts.map((f) => f.claim),
         ],
       });
@@ -151,9 +151,9 @@ export function auditInput(trip: Conversation, review: EditorialReview, approved
       ? {
           ...draft,
           gaps: research.gaps,
-          options: draft.options.map(({ timing, ...o }) => ({
+          options: draft.options.map(({ timing, ...o }, i) => ({
             ...o,
-            ...(timing && { calculation: timingLines(brief, timing) }),
+            ...(timing && { calculation: optionTiming(brief, draft, i)!.lines }),
             facts: o.facts.map(({ quote, ...fact }) => fact),
           })),
         }

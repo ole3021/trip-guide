@@ -74,7 +74,7 @@ function eventBudgets({ steps, from, to }: Input<Timing>, restStart: number) {
 
 // The writer, the independent reviewer and the reader get the same arithmetic.
 // An elapsed chain without a clock anchor must never imply a midnight departure.
-export function evaluateTiming(brief: Input<Brief>, timing: Input<Timing>) {
+export function evaluateTiming(brief: Input<Brief>, timing: Input<Timing>, nextStart?: string) {
   const { day, steps } = timing;
   const date = brief.dates[day - 1];
   const limits = brief.limits.filter(
@@ -86,6 +86,18 @@ export function evaluateTiming(brief: Input<Brief>, timing: Input<Timing>) {
   const start = clock(timing.start) ?? (anchors.length ? Math.max(...anchors) : undefined);
   const max = Math.min(...full.map((l) => l.maxMinutes ?? Infinity));
   const issues: string[] = [];
+  let restStart = steps.length;
+  while (restStart > 0 && steps[restStart - 1]!.category === "rest") restStart--;
+  // Midnight bounds the journey. A trailing block of rest may span two travel
+  // days. Keep all actual windows and caps, including explicit rest deadlines.
+  const overnight =
+    brief.mode === "day" &&
+    day < (brief.dayCount ?? brief.dates.length) &&
+    restStart > 0 &&
+    restStart < steps.length;
+  const nextDate = brief.dates[day];
+  const consecutive = !date || (nextDate && Date.parse(nextDate) - Date.parse(date) === 86400000);
+  const following = overnight && consecutive && nextStart ? 1440 + minutes(nextStart) : undefined;
   const first = steps.findIndex((s) => s.onsite);
   const last = steps.map((s) => !!s.onsite).lastIndexOf(true);
   if (onsite.length && (first < 0 || steps.slice(first, last + 1).some((s) => !s.onsite)))
@@ -138,11 +150,12 @@ export function evaluateTiming(brief: Input<Brief>, timing: Input<Timing>) {
         s.notBefore)
     )
       issues.push("使用钟点前需有题设或引文中的起算时刻，未知时用相对用时并在 gate 列出待核条件");
+    if (overnight && i === restStart - 1) row.latestFinish = cap(row.latestFinish, 1440);
     if (i === steps.length - 1) {
       for (const l of full) {
         row.latestFinish = cap(row.latestFinish, clock(l.available?.end));
       }
-      row.latestFinish = cap(row.latestFinish, 1440);
+      row.latestFinish = cap(row.latestFinish, overnight ? (following ?? 2880) : 1440);
     }
     return row;
   });
@@ -170,11 +183,19 @@ export function evaluateTiming(brief: Input<Brief>, timing: Input<Timing>) {
   const at = (m: number) =>
     start === undefined
       ? "起算后 " + m + " 分钟"
-      : (m >= 1440 ? "次日 " : "") +
+      : (m >= 2880 ? "第 " + (day + Math.floor(m / 1440)) + " 天 " : m >= 1440 ? "次日 " : "") +
         String(Math.floor(m / 60) % 24).padStart(2, "0") +
         ":" +
         String(m % 60).padStart(2, "0");
   let { status, firstIssue } = result;
+  if (
+    overnight &&
+    following === undefined &&
+    (result.conservativeFinish === null || result.conservativeFinish > 1440)
+  ) {
+    if (status === "estimated") status = "conditional";
+    lines.push("末段餐休可能跨日，次日出发时间待核。请先核对休息结束与下一段出发能否衔接。");
+  }
   // The onsite clock begins at actual entry. Waiting outside the site is excluded.
   if (first >= 0 && onsite.length) {
     const span = elapsedBounds(result.rows, chain, first, last);
@@ -197,7 +218,13 @@ export function evaluateTiming(brief: Input<Brief>, timing: Input<Timing>) {
   const active = modeLimits(full);
   if (modeLimits(onsite).length || (brief.mode === "free" && active.length))
     issues.push("累计交通上限只适用于含返程的有序路线");
-  let provenModeConflict = false;
+  // Keep the first proven conflict. An estimated conflict can still give
+  // way to independent evidence that a particular mode exceeds its cap.
+  let proof =
+    status === "impossible" &&
+    steps
+      .slice(0, Number(firstIssue!.id))
+      .every((s) => s.basis === "given" || s.basis === "source");
   if (active.length && steps.some((s) => !s.category))
     issues.push("有累计交通上限时，试算中每个区段都须分类");
   const totals = categoryDurations(steps);
@@ -207,7 +234,7 @@ export function evaluateTiming(brief: Input<Brief>, timing: Input<Timing>) {
     lines.push(categories[mode] + "累计上限 " + max + " 分钟");
     const exceeded = total.min > max;
     if (
-      status === "impossible" ||
+      proof ||
       (!exceeded && (status !== "estimated" || (total.max !== null && total.max <= max)))
     )
       continue;
@@ -219,8 +246,9 @@ export function evaluateTiming(brief: Input<Brief>, timing: Input<Timing>) {
         (s.category === mode && (s.basis === "given" || s.basis === "source") ? s.minMinutes : 0),
       0,
     );
-    provenModeConflict = established > max;
-    const value = provenModeConflict ? established : exceeded ? total.min : total.max;
+    if (status === "impossible" && established <= max) continue;
+    proof = established > max;
+    const value = proof ? established : exceeded ? total.min : total.max;
     cause = categories[mode] + "累计";
     status = exceeded ? "impossible" : "conditional";
     firstIssue = {
@@ -230,14 +258,6 @@ export function evaluateTiming(brief: Input<Brief>, timing: Input<Timing>) {
     };
   }
   const conflict = status === "impossible";
-  // A later estimate does not undo a conflict already proved at a prior gate.
-  const proof =
-    conflict &&
-    (cause
-      ? provenModeConflict
-      : steps
-          .slice(0, Number(firstIssue!.id))
-          .every((s) => s.basis === "given" || s.basis === "source"));
   const title = proof
     ? "按给定条件冲突"
     : conflict
@@ -245,8 +265,6 @@ export function evaluateTiming(brief: Input<Brief>, timing: Input<Timing>) {
       : status === "conditional"
         ? "衔接有风险"
         : "按输入试算";
-  let restStart = steps.length;
-  while (restStart > 0 && steps[restStart - 1]!.category === "rest") restStart--;
   const prefix = brief.mode === "day" ? "第 " + day + " 天 · " : "";
   lines.unshift(
     prefix +
@@ -289,7 +307,10 @@ export function evaluateTiming(brief: Input<Brief>, timing: Input<Timing>) {
           ),
       );
     if (start !== undefined) parts.push("到 " + value(r.earliestFinish, r.conservativeFinish));
-    if (seg.latestFinish !== undefined && seg.latestFinish < 1440)
+    if (
+      seg.latestFinish !== undefined &&
+      (seg.latestFinish < 1440 || seg.latestFinish === following)
+    )
       parts.push("须在 " + at(seg.latestFinish) + " 内完成");
     if (i === 0 && requiredDeparture !== undefined)
       parts.push(
@@ -309,8 +330,24 @@ export function evaluateTiming(brief: Input<Brief>, timing: Input<Timing>) {
   };
 }
 
-export function timingLines(brief: Input<Brief>, timing?: Input<Timing>) {
-  return timing ? evaluateTiming(brief, timing).lines : [];
+function orderedDays(brief: Input<Brief>, draft: Input<Decision>) {
+  return (
+    draft.decision === "conditional" &&
+    brief.request === "guide" &&
+    brief.mode !== "free" &&
+    !brief.conditional?.length &&
+    !brief.needs?.some((n) => n.decision === "unresolved")
+  );
+}
+
+// Comparison options are independent. Only an ordered itinerary can use the
+// following option's actual starting clock as the end of an overnight rest.
+export function optionTiming(brief: Input<Brief>, draft: Input<Decision>, index: number) {
+  const timing = draft.options[index]?.timing;
+  if (!timing) return;
+  const next = draft.options[index + 1]?.timing;
+  const start = orderedDays(brief, draft) && next?.day === timing.day + 1 ? next.start : undefined;
+  return evaluateTiming(brief, timing, start);
 }
 
 export type DecisionMetrics = ReturnType<typeof evaluateTiming>["metrics"] & { option: number };
@@ -446,12 +483,7 @@ export function decisionTimings(
 ) {
   const { brief, draft } = review;
   const issue = reporter(issues);
-  const ordered =
-    draft.decision === "conditional" &&
-    brief.request === "guide" &&
-    brief.mode !== "free" &&
-    !brief.conditional?.length &&
-    !brief.needs?.some((n) => n.decision === "unresolved");
+  const ordered = orderedDays(brief, draft);
   const days = brief.mode === "day" ? (brief.dayCount ?? brief.dates.length) : 1;
   const given = [...(review.words ?? []), ...(review.notes ?? [])].join("。");
   let allBlocked = true;
@@ -495,7 +527,7 @@ export function decisionTimings(
     }
     if ((ordered || t.steps.some((s) => s.basis === "unknown")) && !t.gate)
       fail("请用 gate 写明先核实什么、条件不符的行动与代价");
-    const result = evaluateTiming(brief, t);
+    const result = optionTiming(brief, draft, i)!;
     for (const reason of result.issues) fail(reason);
     metrics.push({ option: i + 1, ...result.metrics });
     allBlocked &&= result.proof;

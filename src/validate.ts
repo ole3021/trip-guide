@@ -8,7 +8,7 @@ import { modeLimitFindings } from "./budgets.ts";
 import { routeFindings } from "./route.ts";
 import { checkCalendar } from "./calendar.ts";
 import {
-  evaluateTiming,
+  optionTiming,
   supportedGate,
   decisionTimings,
   type DecisionMetrics,
@@ -322,10 +322,7 @@ export function documentFindings(
     .flatMap((s) => clockText(s).split(/[。；，,;\n]/u))
     .filter((s) => transportSchedule.test(s));
   const trialTimes = new Map(
-    options.map((o) => [
-      o,
-      o.timing ? evaluateTiming(brief, o.timing).requiredDeparture : undefined,
-    ]),
+    options.map((o, i) => [o, optionTiming(brief, draft, i)?.requiredDeparture]),
   );
   const checkStatement = (text: string, owners: typeof options, target: string) => {
     for (const part of text.split(/[。；，,;\n]/u)) {

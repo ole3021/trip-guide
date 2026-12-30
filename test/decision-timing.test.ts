@@ -561,3 +561,75 @@ test("a final rest is separate from returning, even with an open wait before it"
   });
   assert.doesNotMatch(evaluateTiming(r.brief, t).lines.join("\n"), /餐休结束|含末段餐休/);
 });
+
+function overnightTrip() {
+  const r = conditional();
+  r.brief.dayCount = 2;
+  r.brief.limits = [];
+  r.words = ["20:00出发，观演90分钟，返回客栈30分钟，休息480分钟。第二天07:00出发，步行10分钟。"];
+  const t = time(r);
+  t.start = "20:00";
+  t.steps = [
+    { label: "观演", category: "activity", basis: "given", minMinutes: 90, maxMinutes: 90 },
+    { label: "返回客栈", category: "walking", basis: "given", minMinutes: 30, maxMinutes: 30 },
+    { label: "休息", category: "rest", basis: "given", minMinutes: 480, maxMinutes: 480 },
+  ];
+  const o = structuredClone(r.draft.options[0]!);
+  o.name = "次晨";
+  o.timing = {
+    ...t,
+    day: 2,
+    start: "07:00",
+    steps: [{ label: "步行", category: "walking", basis: "given", minMinutes: 10, maxMinutes: 10 }],
+  };
+  r.draft.options.push(o);
+  return r;
+}
+
+test("overnight rest can cross midnight and must fit the next confirmed start", () => {
+  const r = overnightTrip();
+  assert.equal(validationReport(r).timelines![0]!.status, "estimated");
+  const read = () =>
+    JSON.parse(
+      auditInput({ prompt: r.words![0]!, notes: [], today: "2027-02-01" }, r),
+    ).reader.options[0].calculation.join("\n");
+  assert.match(read(), /到 次日 06:00/);
+  assert.doesNotMatch(read(), /超出/);
+  const next = r.draft.options[1]!.timing!;
+  next.start = "05:30";
+  r.words!.push("次日改为05:30出发。");
+  assert.equal(validationReport(r).timelines![0]!.shortfall, 30);
+  assert.match(read(), /次日 05:30/);
+  r.brief.dates = ["2027-06-05", "2027-06-07"];
+  delete r.brief.dayCount;
+  assert.equal(validationReport(r).timelines![0]!.status, "conditional");
+  r.brief.dates[1] = "2027-06-06";
+  assert.equal(validationReport(r).timelines![0]!.shortfall, 30);
+  delete next.start;
+  assert.equal(validationReport(r).timelines![0]!.status, "conditional");
+  assert.match(read(), /次日.*待核/);
+  r.draft.decision = "infeasible";
+  r.draft.options.pop();
+  assert.ok(rules(r).includes("timing_proof"));
+});
+
+test("a rest cannot hide a late journey, explicit limit, final day or independent choice", () => {
+  const r = overnightTrip();
+  const t = time(r);
+  const trial = () => evaluateTiming(r.brief, t);
+  assert.equal(trial().proof, false);
+  r.brief.limits = [{ maxMinutes: 500 }];
+  assert.equal(trial().metrics.shortfall, 100);
+  r.brief.limits = [{ available: { start: "20:00", end: "23:00" } }];
+  assert.equal(trial().metrics.shortfall, 420);
+  r.brief.limits = [];
+  r.brief.dayCount = 1;
+  assert.equal(trial().metrics.shortfall, 360);
+  r.brief.dayCount = 2;
+  t.start = "23:00";
+  assert.equal(trial().metrics.shortfall, 60);
+  t.start = "20:00";
+  r.draft.decision = "comparison";
+  r.draft.options[1]!.timing!.start = "05:30";
+  assert.equal(validationReport(r).timelines![0]!.status, "conditional");
+});

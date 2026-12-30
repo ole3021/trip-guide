@@ -2,7 +2,14 @@ import { categories, categorySummary } from "./budgets.ts";
 import type { WorkflowView } from "@intloom/loom-sdk";
 import type { z } from "zod";
 import type { Brief, Draft, Page, Review, Route, outlineSchema } from "./contract.ts";
-import { applies, clockText, ruleContext, transportSchedule, verifier } from "./evidence.ts";
+import {
+  applies,
+  clockText,
+  closingEntry,
+  ruleContext,
+  transportSchedule,
+  verifier,
+} from "./evidence.ts";
 import { reporter, type Finding } from "./findings.ts";
 import { privateLabel } from "./public.ts";
 import { minutes } from "./schedule.ts";
@@ -201,6 +208,20 @@ export function corroborates(text: string, claim: ReturnType<typeof timetable>[n
   );
 }
 
+// A passenger can leave their lodging before boarding. Keep the fields joined
+// for service labels, ambiguous subjects and conditions carrying another claim.
+function leavingLodging({ kind, label, condition }: Route["legs"][number]) {
+  return (
+    kind === "travel" &&
+    /^(?:乘|搭|坐)/u.test(label) &&
+    !transportSchedule.test(label) &&
+    !/时刻|官方|公告|规定|入场|入园|检票|\d\d:\d\d/u.test(clockText(label)) &&
+    /^建议(?:您|你们?|旅客|游客)?(?:在|于)?(?:早上|清晨|凌晨|上午|下午|傍晚|晚上)?\d\d:\d\d(?:左右|前)?从(?:酒店|住处|住宿点|民宿|宾馆|家里?)出发[。.]?$/u.test(
+      clockText(condition).replace(/\s+/gu, ""),
+    )
+  );
+}
+
 export function routeFindings(
   { brief, draft }: Review,
   sources: Map<string, Page>,
@@ -348,9 +369,10 @@ export function routeFindings(
         (leg.fallback && leg.fallback.maxMinutes > maxMinutes)
       )
         issue("route_fallback", "交通条件未核须有不超时的独立替代，否则只给条件化建议", objects);
+      const caption = leg.label + " " + leg.condition;
       checkTimes(
         [
-          leg.label + " " + leg.condition,
+          ...(leavingLodging(leg) ? [leg.label, leg.condition] : [caption]),
           leg.check ?? "",
           leg.fallback?.action ?? "",
           fact?.claim ?? "",
@@ -364,6 +386,22 @@ export function routeFindings(
       const departure = (time: string) =>
         fact &&
         [fact.claim, fact.quote].every((text) => timetable(text).some((row) => row.time === time));
+      const boarding = /(\d\d:\d\d)\s*(?:乘车|上车|乘坐|搭乘)/u.exec(clockText(leg.condition));
+      if (boarding && service.test(leg.label) && !departure(boarding[1]!))
+        issue("route_clock", "乘车时刻须有对应的班次原文", objects, { time: boarding[1]! });
+      const cutoff = closingEntry(caption);
+      if (cutoff) {
+        const next = before && visits.get(before)?.activityId;
+        const rules =
+          draft.activities.find((a) => a.id === next)?.facts.filter((f) => f.kind === "standing") ??
+          [];
+        if (
+          ![fact, ...rules].some(
+            (f) => f && closingEntry(f.claim) === cutoff && closingEntry(f.quote) === cutoff,
+          )
+        )
+          issue("cutoff_basis", "停止入场时刻须有相应入场规则原文", objects, { cutoff });
+      }
       if (leg.notBefore && !departure(leg.notBefore))
         issue("route_first_service", "最早出发时刻须保留在交通事实及对应原文中", objects);
       if (leg.notBefore && leg.departBy && leg.notBefore > leg.departBy)
