@@ -441,6 +441,12 @@ try {
       prompt,
       ["还有别的玩法吗？"],
     );
+    const span = structuredClone(draft);
+    span.activities[0].facts[0].quote = "@span(。青湾东岸步道|||仅供步行通行)";
+    await replay("source span", [...start, read, span, validate, read, approved, keep], 120);
+    const missing = structuredClone(span);
+    missing.activities[0].facts[0].quote = "@span(缺失起始位置|||仅供步行通行)";
+    await replay("unread span", [...start, read, missing, span], 120, "needs_revision");
     await replay("skipped body", [...start, draft, draft], 120, "needs_revision");
     await replay(
       "skipped review read",

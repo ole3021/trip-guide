@@ -816,3 +816,13 @@ test("a rest cannot hide a late journey, explicit limit, final day or independen
   r.draft.options[1]!.timing!.start = "05:30";
   assert.equal(validationReport(r).timelines![0]!.status, "conditional");
 });
+
+test("a conditional draft points to the exact event fields that duplicate time arithmetic", () => {
+  const r = conditional();
+  const steps = time(r).steps;
+  steps[0]!.anchor = "开课前45分钟";
+  steps[1]!.label = "步行15分钟";
+  const problem = documentFindings(r).find((f) => f.rule === "timing_prose");
+  assert.equal(problem?.facts.fields, "timing.steps[0].anchor,timing.steps[1].label");
+  assert.match(problem!.reason, /option-1.*steps\[0\]\.anchor/);
+});

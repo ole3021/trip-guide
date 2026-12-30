@@ -177,7 +177,12 @@ export const featureLabels = {
 export type Feature = keyof typeof featureLabels;
 const feature = z.enum(Object.keys(featureLabels) as Feature[]);
 const unique = (ids: string[]) => ids.length === new Set(ids).size;
-const quote = text.min(6).max(350).describe("read 原文连续短摘，交付前移除");
+const quote = text
+  .min(6)
+  .max(350)
+  .describe(
+    "原文短摘。长引文可用 @span(起始原文|||结束原文) 定位，两端各至少6字符且各自唯一，展开最多350字符。",
+  );
 const detail = z.strictObject({ claim: text, quote });
 const route = z.strictObject({
   groupId: id,
@@ -476,7 +481,9 @@ export const timingSchema = z.strictObject({
         maxMinutes: minutes.nullable().describe("确定时与下限相同，未知填 null"),
         anchor: text
           .optional()
-          .describe("本段开始对应的关键事件，时刻待核时用。系统按相邻事件分段核算"),
+          .describe(
+            "只写事件名，不写数字时长和钟点。提前准备的分钟数另列步骤。系统按相邻事件分段核算",
+          ),
         notBefore: time.optional().describe("实际可开始的下界，如首班"),
         startBy: time.optional().describe("最晚开始"),
         finishBy: time.optional().describe("最晚完成"),

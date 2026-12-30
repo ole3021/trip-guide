@@ -403,15 +403,24 @@ export function documentFindings(
   for (const [index, option] of options.entries()) {
     const t = option.timing;
     const target = "option-" + (index + 1);
-    const prose = [
-      option.name,
-      option.tradeoff,
-      option.condition,
-      ...(t
-        ? [t.from, t.to, ...t.steps.flatMap((s) => (s.anchor ? [s.label, s.anchor] : [s.label]))]
-        : []),
-    ];
-    for (const field of [...prose, ...(t?.gate ? [t.gate.check, t.gate.fallback] : [])]) {
+    const prose: Record<string, string> = {
+      name: option.name,
+      tradeoff: option.tradeoff,
+      condition: option.condition,
+    };
+    if (t) {
+      prose["timing.from"] = t.from;
+      prose["timing.to"] = t.to;
+      for (const [i, step] of t.steps.entries()) {
+        const path = "timing.steps[" + i + "]";
+        prose[path + ".label"] = step.label;
+        if (step.anchor) prose[path + ".anchor"] = step.anchor;
+      }
+    }
+    for (const field of [
+      ...Object.values(prose),
+      ...(t?.gate ? [t.gate.check, t.gate.fallback] : []),
+    ]) {
       if (privateLabel.test(field.normalize("NFKC")))
         issue("public_text", "请从建议中移除个人资料", [target]);
       checkStatement(field, [option], target);
@@ -424,18 +433,24 @@ export function documentFindings(
         [target],
         { field: "gate" },
       );
-    if (
-      t &&
-      draft.decision === "conditional" &&
-      [...prose, draft.title, draft.conclusion, draft.next].some((v) =>
-        /\d{1,2}[:：]\d{2}|\d+(?:\.\d+)?\s*(?:小时|分钟|hours?\b|minutes?\b)/iu.test(v),
-      )
-    )
-      issue(
-        "timing_prose",
-        "条件化建议的钟点与分钟数只填 timing，由程序统一计算，正文只写行动、相对窗口和取舍",
-        [target],
+    if (t && draft.decision === "conditional") {
+      const { title, conclusion, next } = draft;
+      const bad = Object.entries({ ...prose, title, conclusion, next }).flatMap(([field, value]) =>
+        /\d{1,2}[:：]\d{2}|\d+(?:\.\d+)?\s*(?:小时|分钟|hours?\b|minutes?\b)/iu.test(value)
+          ? [field]
+          : [],
       );
+      if (bad.length)
+        issue(
+          "timing_prose",
+          target +
+            " 的 " +
+            bad.join("、") +
+            " 含钟点或数字时长。事件名只写动作，将提前到位或等待列为独立计时步骤，实际规则写入 facts。",
+          [target],
+          { fields: bad.join(",") },
+        );
+    }
   }
   for (const text of [draft.title, draft.conclusion, draft.next])
     checkStatement(text, options, "answer");
