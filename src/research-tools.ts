@@ -1,13 +1,20 @@
 import { code, formatStepPath, type CodeContext } from "@intloom/loom-sdk";
 import { z } from "@intloom/loom-sdk/zod";
 import type { EditorialReview, Page, Research } from "./contract.ts";
-import { collectPages, publicSource, researchBudget, safeText } from "./research.ts";
+import {
+  collectPages,
+  contentLine,
+  explorationBudget,
+  publicSource,
+  researchBudget,
+  safeText,
+} from "./research.ts";
+import { privateLabel } from "./public.ts";
 
 type Context = Pick<CodeContext, "stepPath"> & {
   storage: Pick<CodeContext["storage"], "get" | "set">;
 };
 const key = "research-index";
-const explorationBudget = 4;
 const lookup = z.enum(["overview", "reference", "experience"]);
 const id = z.string().regex(/^s[1-9]\d?$/);
 const indexSchema = z.strictObject({
@@ -45,12 +52,22 @@ function summarize({ text, ...metadata }: Page, topic: string) {
     .toLowerCase()
     .split(/\s+/u)
     .filter((term) => term.length > 1);
+  // Unsegmented queries may share only part of a word with the source.
+  // Adjacent Chinese characters rank excerpts, never the truth of a claim.
+  const pairs = new Set(Array.from(topic.matchAll(/(?=(\p{Script=Han}{2}))/gu), (m) => m[1]!));
   const lines = text
     .split(/[\n。！？]/u)
     .map((s) => s.trim())
-    .filter((s) => s && safeText(s));
-  const score = (line: string) => terms.filter((t) => line.toLowerCase().includes(t)).length;
-  const best = lines.sort((a, b) => score(b) - score(a))[0];
+    .filter((s) => contentLine(s) && safeText(s) && !privateLabel.test(s));
+  function score(line: string) {
+    const lower = line.toLowerCase();
+    const words = terms.filter((t) => lower.includes(t)).length;
+    const shared = [...pairs].filter((pair) => lower.includes(pair)).length;
+    return words * 2 + shared + Math.min(line.length, 64) / 128;
+  }
+  const best = lines
+    .map((line) => ({ line, score: score(line) }))
+    .sort((a, b) => b.score - a.score)[0]?.line;
   const summary =
     best && text.length >= 16
       ? best.slice(0, Math.min(96, Math.floor(text.length / 2)))

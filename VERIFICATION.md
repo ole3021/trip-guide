@@ -2,7 +2,7 @@
 
 This record covers earlier builds with four entries. The current build has a single default entry, `main`. For current checks, follow the [development instructions](DEVELOPMENT.md#build-with-local-archives).
 
-See [the follow-up review](evaluation/RESULTS.md) for the analysis of withheld guides and paired runs against `5ce1b22`.
+See [the fresh online comparisons](evaluation/LIVE.md) for six rounds against the pre-PR original `fea06ad`, the evidence audit and reader checks. [The earlier offline comparison](evaluation/RESULTS.md) used `5ce1b22` and a different procedure.
 
 Local observations on December 30, 2026. The comparison found useful improvements and several failures. It does not establish a win rate or the accuracy of real travel information.
 

@@ -45,6 +45,19 @@ export type Change = {
   quote: string;
 };
 
+// Count actual offers by stable decision, even when the questions were reworded.
+// This is a prompt for reassessment, never evidence of permission.
+export function priorChoices(trip: Conversation) {
+  const offers = new Map<string, string[]>();
+  for (const turn of trip.turns ?? [])
+    for (const group of turn.optionGroups ?? []) {
+      const seen = offers.get(group.id) ?? [];
+      seen.push(turn.turnId);
+      offers.set(group.id, seen);
+    }
+  return Array.from(offers, ([need, turns]) => ({ need, turns }));
+}
+
 function present(view: View, needs: Needs) {
   const candidates = view ? [view.primary, ...view.comparisons] : [];
   const context = candidates.map((s, i) => "方案" + (i + 1) + " · " + s);
@@ -59,7 +72,9 @@ function present(view: View, needs: Needs) {
       known &&
       !(
         selectable.includes(known.task) &&
-        (known.decision === "unresolved" || known.decision === "preference")
+        (known.decision === "unresolved" ||
+          (known.decision === "preference" &&
+            (known.origin === "prompt" || known.origin === "notes")))
       )
     )
       continue;
@@ -207,6 +222,9 @@ function numberedLimits({ limits, dates, dayCount }: Brief) {
       return {
         maxMinutes: Math.min(...active.map((l) => l.maxMinutes ?? Infinity)),
         maxWalkingMinutes: Math.min(...active.map((l) => l.maxWalkingMinutes ?? Infinity)),
+        maxDrivingMinutes: Math.min(...active.map((l) => l.maxDrivingMinutes ?? Infinity)),
+        maxCyclingMinutes: Math.min(...active.map((l) => l.maxCyclingMinutes ?? Infinity)),
+        maxTransitMinutes: Math.min(...active.map((l) => l.maxTransitMinutes ?? Infinity)),
         start:
           active
             .map((l) => l.available?.start ?? "")
@@ -324,6 +342,35 @@ export function changesSince(brief: Brief, trip: Conversation, previous: Brief) 
   return { issues, changes };
 }
 
+// A need is frozen after confirmation. Copying the current trip horizon into
+// an unrelated expectation would make it a second, unauthorized calendar.
+// Ask for a scope-neutral restatement before freezing it. Never rewrite a quote.
+function copiedHorizon(need: Need, brief: Brief) {
+  if (
+    brief.mode !== "day" ||
+    need.fields?.includes("dayCount") ||
+    need.fields?.includes("dates") ||
+    need.task === "fixed" ||
+    need.task === "excluded"
+  )
+    return false;
+  const count = brief.dayCount ?? brief.dates.length;
+  if (count < 2) return false;
+  const wording = need.expectation.normalize("NFKC");
+  const quote = need.quote.normalize("NFKC");
+  const numeral = ["", "", "[二两]", "三", "四", "五", "六", "七", "八", "九", "十"][count];
+  const n =
+    "(?<![第前后每一二两三四五六七八九十百0-9])(?:" + count + (numeral ? "|" + numeral : "") + ")";
+  const length = new RegExp(n + String.raw`\s*(?:天|日游|[- ]?days?\b)`, "iu");
+  if (length.test(quote)) return false;
+  const tripLength = new RegExp(
+    n +
+      String.raw`\s*(?:天(?:内|的?(?:往返|行程|旅行|全程|自驾游|旅程|出行|假期))|日游|[- ]days?\s+(?:trip|journey|itinerary)\b)`,
+    "iu",
+  );
+  return tripLength.test(wording);
+}
+
 export function assessNeeds(brief: Brief, trip: Conversation, previous?: Brief) {
   const issues = checkCalendar(brief);
   const needs = brief.needs ?? [];
@@ -391,6 +438,11 @@ export function assessNeeds(brief: Brief, trip: Conversation, previous?: Brief) 
         : !!fixedId
     )
       issues.push(need.id + " 仅明确要保留的本人活动可关联已定事项。");
+    if (copiedHorizon(need, brief))
+      issues.push(
+        need.id +
+          " 的 expectation 重复了不属于本条原话的行程总天数。只写本项要求，通用范围改用全程。天数只在日历与实际授权该时长的需求保留。",
+      );
     if (!decisions[task].includes(need.decision)) issues.push(need.id + " 决策状态与实际委托不符");
     if (
       (need.decision === "unresolved") !== !!need.choice ||

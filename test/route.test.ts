@@ -727,3 +727,114 @@ test("an area connection waits for the first departure and replays a later arriv
   assert.equal(misses()[0]!.facts.finish, 1110);
   assert.equal(misses()[0]!.facts.candidate, "c");
 });
+
+test("itinerary mode budgets span rest breaks and stay separate from overall time and walking", () => {
+  const r = trip();
+  r.brief.limits = [{ maxMinutes: 600 }];
+  const route = r.draft.routes![0]!;
+  route.legs = [
+    { ...travel("租车前往河岸", 20, 30), category: "driving", before: "b" },
+    { ...travel("沿步道取车", 12), category: "walking", walkingMinutes: 12 },
+    { ...travel("驾车去车站", 70, 90), category: "driving" },
+    { ...travel("途中休息", 20), kind: "rest" },
+    { ...travel("续程", 35, 60), category: "driving" },
+    { ...travel("乘车返回", 25, 35), category: "transit" },
+  ];
+  assert.deepEqual(checkGuide(r), []);
+  const doc = assemble(r);
+  const advice = doc.groups[0]!.advice;
+  assert.match(advice, /纯驾驶 125–180 分钟 · 步行 12 分钟 · 乘车船等交通 25–35 分钟/);
+  assert.ok(renderGuide(doc).includes("纯驾驶 125–180 分钟"));
+  assert.equal(validationReport(r).totals[0]?.durationMinutes, 467);
+  route.legs[3]!.kind = "parking";
+  route.legs[3]!.walkingMinutes = 20;
+  assert.ok(validationReport(r).issues.some((i) => i.rule === "route_category"));
+  route.legs[3]!.walkingMinutes = 0;
+  assert.deepEqual(checkGuide(r), []);
+  delete route.legs[4]!.category;
+  assert.ok(validationReport(r).issues.some((i) => i.rule === "route_category"));
+  route.legs[4]!.category = "driving";
+  route.legs[3]!.category = "driving";
+  assert.ok(validationReport(r).issues.some((i) => i.rule === "route_category"));
+});
+
+test("a transit leg can recommend when the traveler leaves their accommodation", () => {
+  const review = trip();
+  review.brief.limits = [];
+  const leg = review.draft.routes![0]!.legs[0]!;
+  const check = (label: string, condition: string) => {
+    leg.label = label;
+    leg.condition = condition;
+    return validationReport(review).issues.map((i) => i.rule);
+  };
+  assert.deepEqual(check("乘地铁前往岸边", "建议07:30从酒店出发"), []);
+  assert.deepEqual(check("搭公交去集合点", "建议您早上7点半从住处出发。"), []);
+  for (const [label, condition] of [
+    ["返程接驳车", "07:30"],
+    ["末班地铁", "07:30"],
+    ["乘首班地铁", "建议07:30从酒店出发"],
+    ["乘地铁前往岸边", "建议07:30出发"],
+    ["乘地铁前往岸边", "建议07:30从酒店乘车出发"],
+    ["乘地铁前往岸边", "建议乘07:30发车的地铁"],
+    ["乘地铁前往岸边", "建议07:30乘车"],
+    ["乘地铁前往岸边", "建议07:30从酒店出发，末班车08:00"],
+  ] as const)
+    assert.ok(check(label, condition).includes("route_clock"), label + " " + condition);
+  lastBus(review, leg, "07:30");
+  assert.deepEqual(check("乘公交前往岸边", "建议07:30乘车"), []);
+  assert.ok(check("乘公交前往岸边", "建议07:45乘车").includes("route_clock"));
+  // A timetable cannot double as an admission rule at the same time.
+  assert.ok(check("乘地铁，停止入场", "07:30").includes("cutoff_basis"));
+  const quote = "停止入场时间为07:30";
+  review.research.pages.push({
+    ...review.research.pages[0]!,
+    id: "entry",
+    url: "https://example.org/entry",
+    text: quote,
+  });
+  review.draft.activities[1]!.facts.push({
+    kind: "standing",
+    claim: quote,
+    quote,
+    sourceId: "entry",
+  });
+  assert.deepEqual(check("乘地铁，停止入场", "07:30"), []);
+  assert.ok(check("乘地铁，停止入场", "07:45").includes("cutoff_basis"));
+});
+
+test("operational gates need an actual departure in both the claim and its source", () => {
+  for (const field of ["notBefore", "departBy"] as const) {
+    const review = trip();
+    review.brief.limits = [];
+    const leg = review.draft.routes![0]!.legs[1]!;
+    leg.kind = "shuttle";
+    lastBus(review, leg, "18:00");
+    delete leg.departBy;
+    leg[field] = "18:00";
+    const rule = field === "notBefore" ? "route_first_service" : "route_deadline";
+    const check = (quote: string, claim = quote) => {
+      leg.fact!.quote = review.research.pages[0]!.text = quote;
+      leg.fact!.claim = claim;
+      return validationReport(review).issues.map((i) => i.rule);
+    };
+    for (const text of [
+      "晚餐18:00",
+      "18:00闭馆，班车19:00发车。",
+      "Dinner at 6 pm. Shuttle departs at 7 pm.",
+      "Department closes at 6 pm.",
+      "返程班车18:00到达",
+    ])
+      assert.ok(check(text).includes(rule), text);
+    assert.ok(check("晚餐18:00", "接驳车18:00发车").includes(rule));
+    assert.ok(check("接驳车18:00发车", "晚餐18:00").includes(rule));
+    for (const text of [
+      "返程接驳车下午6点发车",
+      "渡船时刻表：18:00",
+      "返程班车18:00",
+      "Shuttle at 6 pm.",
+      "Return shuttle departs at 6 pm.",
+      "The ferry leaves at 18:00.",
+    ])
+      assert.deepEqual(check(text), [], text);
+  }
+});

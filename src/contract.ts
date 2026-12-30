@@ -121,6 +121,11 @@ export const briefSchema = z.strictObject({
         .optional()
         .describe("用户明确的整段可用分钟，含移动时间，无须虚构起止时刻"),
       maxWalkingMinutes: minutes.optional(),
+      maxDrivingMinutes: minutes
+        .optional()
+        .describe("仅明确的全日或整条路线累计纯驾驶硬上限，不用于单程或连续驾驶"),
+      maxCyclingMinutes: minutes.optional().describe("全日或整条路线累计骑行转场硬上限"),
+      maxTransitMinutes: minutes.optional().describe("全日或整条路线累计乘车船硬上限，不含等待"),
     }),
   ),
   overview: text.max(160).describe("仅公开地名、时令、节庆展览和年份"),
@@ -190,6 +195,10 @@ const route = z.strictObject({
     z.strictObject({
       kind: z.enum(["travel", "parking", "shuttle", "wait", "meal", "rest", "buffer"]),
       label: text.describe("公开区段与具体方式"),
+      category: z
+        .enum(["driving", "walking", "cycling", "transit"])
+        .optional()
+        .describe("纯移动段的交通方式。核算分项时将同组 travel、shuttle 全部分类，餐休与等待分开"),
       before: id.optional().describe("计入此首选的转场，省略则为最后一站之后"),
       minMinutes: minutes,
       maxMinutes: minutes.min(1),
@@ -364,6 +373,25 @@ export const guideSchema = guideShape.superRefine((guide, ctx) => {
   for (const message of readerIssues(guide)) ctx.addIssue({ code: "custom", message });
 });
 
+// In free advice a verb followed by a document can look like a credential
+// label. Leave the entire field alone if it could contain a value, even in
+// another sentence. Only a single letter embedded in prose (e.g. A厅) is
+// allowed. The rewritten instruction still goes through public checks.
+const adviceText = text.transform((value) => {
+  if (
+    !value.includes("确认凭证") ||
+    /[^\p{Script=Han}，。！？；、A-Za-z]|[A-Za-z](?!\p{Script=Han})|[号號码碼密]|口令|暗语|[零〇一二三四五六七八九十百千壹贰叁肆伍陆柒捌玖拾]{2}/u.test(
+      value,
+    ) ||
+    /(?:的|本人|个人|您的?|我的?|他的?|她的?)确认凭证/u.test(value)
+  )
+    return value;
+  return value.replace(
+    /(^|[。！？；])([\p{Script=Han}，]{0,90}(?:请|需|须|等|向|经|若|待|只有|先|应)[\p{Script=Han}]{0,32})确认(?=凭证(?:能否|是否|可|需|须|应|有效)[\p{Script=Han}]{1,32}(?:[。！？；]|$))/gu,
+    "$1$2核实",
+  );
+});
+
 // A decision can test a candidate chain without creating an executable H5 itinerary.
 // The model supplies inputs only. Elapsed time, cutoffs and conflicts are derived.
 export const timingSchema = z.strictObject({
@@ -407,8 +435,8 @@ export const timingSchema = z.strictObject({
     .max(64),
   gate: z
     .strictObject({
-      check: text.describe("采用前核实哪些前提、向谁核实或如何判断"),
-      fallback: text.describe("未满足时怎么做、代价及对后程的影响"),
+      check: adviceText.describe("采用前核实哪些前提、向谁核实或如何判断"),
+      fallback: adviceText.describe("未满足时怎么做、代价及对后程的影响"),
     })
     .optional(),
 });
@@ -417,19 +445,19 @@ export type Timing = z.infer<typeof timingSchema>;
 export const decisionSchema = z.strictObject({
   decision: z.enum(["comparison", "question", "infeasible", "conditional"]),
   title: text,
-  conclusion: text,
+  conclusion: adviceText,
   options: z
     .array(
       z.strictObject({
         name: text,
-        tradeoff: text,
-        condition: text,
+        tradeoff: adviceText,
+        condition: adviceText,
         timing: timingSchema.optional(),
         facts: z.array(detail.extend({ sourceId: id })),
       }),
     )
     .min(1),
-  next: text,
+  next: adviceText,
 });
 export type Decision = z.infer<typeof decisionSchema>;
 export type EditorialReview = Omit<Review, "draft"> & { draft: Draft | Decision };

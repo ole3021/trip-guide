@@ -482,3 +482,154 @@ test("one compound input does not establish two independent durations", () => {
     }
   }
 });
+
+test("a cumulative mode limit applies across breaks, without capping the whole day", () => {
+  const r = conditional(),
+    t = time(r);
+  t.steps = [
+    { label: "去程", category: "cycling", basis: "estimate", minMinutes: 20, maxMinutes: 30 },
+    { label: "休息", category: "rest", basis: "estimate", minMinutes: 60, maxMinutes: 80 },
+    { label: "返程", category: "cycling", basis: "estimate", minMinutes: 15, maxMinutes: 20 },
+  ];
+  const check = (maxCyclingMinutes: number) => {
+    r.brief.limits = [{ maxCyclingMinutes }];
+    return evaluateTiming(r.brief, t);
+  };
+  assert.equal(check(50).metrics.status, "estimated");
+  assert.equal(check(45).metrics.status, "conditional");
+  assert.equal(check(30).metrics.status, "impossible");
+  assert.match(check(30).lines.join(""), /骑行累计至少超出 5 分钟/);
+  delete t.steps[0]!.category;
+  assert.match(check(30).issues.join(""), /分类/);
+});
+
+test("a cutoff after an activity includes meals and packing before the next event", () => {
+  const r = conditional(),
+    t = time(r);
+  r.brief.limits = [];
+  t.steps = [
+    { label: "制作", category: "activity", basis: "estimate", minMinutes: 40, maxMinutes: 50 },
+    { label: "用餐", category: "rest", basis: "estimate", minMinutes: 30, maxMinutes: 40 },
+    { label: "整理材料", basis: "estimate", minMinutes: 10, maxMinutes: 15 },
+    { label: "乘船", anchor: "开船", basis: "estimate", minMinutes: 30, maxMinutes: 30 },
+  ];
+  assert.match(
+    evaluateTiming(r.brief, t).lines.join(""),
+    /制作结束 → 开船 · 后续全部环节 40–55 分钟/,
+  );
+  t.steps[2]!.maxMinutes = null;
+  assert.match(
+    evaluateTiming(r.brief, t).lines.join(""),
+    /制作结束 → 开船 · 后续全部环节 下限 40 分钟，上限待核/,
+  );
+});
+
+test("a final rest is separate from returning, even with an open wait before it", () => {
+  const r = conditional();
+  r.brief.limits = [];
+  const t = time(r);
+  t.steps = [
+    {
+      label: "观演",
+      anchor: "开场",
+      category: "activity",
+      basis: "estimate",
+      minMinutes: 60,
+      maxMinutes: 60,
+    },
+    { label: "等车", category: "waiting", basis: "unknown", minMinutes: 0, maxMinutes: null },
+    { label: "返回", category: "transit", basis: "estimate", minMinutes: 20, maxMinutes: 30 },
+    { label: "用餐", category: "rest", basis: "estimate", minMinutes: 30, maxMinutes: 40 },
+    { label: "休息", category: "rest", basis: "estimate", minMinutes: 90, maxMinutes: 90 },
+  ];
+  const { lines, metrics } = evaluateTiming(r.brief, t);
+  const text = lines.join("\n");
+  assert.match(text, /开场 → 末段餐休开始 · 分段预算 80–90 分钟，另加待核/);
+  assert.match(text, /末段餐休开始 → 西码头（餐休结束） · 分段预算 120–130 分钟/);
+  assert.match(text, /全程用时（含末段餐休） 下限 200 分钟，上限待核/);
+  assert.equal(metrics.upper, null);
+  t.steps[3]!.anchor = "开饭";
+  const anchored = evaluateTiming(r.brief, t).lines.join("\n");
+  assert.match(anchored, /开场 → 开饭/);
+  assert.doesNotMatch(anchored, /末段餐休开始/);
+  t.steps.push({
+    label: "离开",
+    category: "walking",
+    basis: "estimate",
+    minMinutes: 5,
+    maxMinutes: 5,
+  });
+  assert.doesNotMatch(evaluateTiming(r.brief, t).lines.join("\n"), /餐休结束|含末段餐休/);
+});
+
+function overnightTrip() {
+  const r = conditional();
+  r.brief.dayCount = 2;
+  r.brief.limits = [];
+  r.words = ["20:00出发，观演90分钟，返回客栈30分钟，休息480分钟。第二天07:00出发，步行10分钟。"];
+  const t = time(r);
+  t.start = "20:00";
+  t.steps = [
+    { label: "观演", category: "activity", basis: "given", minMinutes: 90, maxMinutes: 90 },
+    { label: "返回客栈", category: "walking", basis: "given", minMinutes: 30, maxMinutes: 30 },
+    { label: "休息", category: "rest", basis: "given", minMinutes: 480, maxMinutes: 480 },
+  ];
+  const o = structuredClone(r.draft.options[0]!);
+  o.name = "次晨";
+  o.timing = {
+    ...t,
+    day: 2,
+    start: "07:00",
+    steps: [{ label: "步行", category: "walking", basis: "given", minMinutes: 10, maxMinutes: 10 }],
+  };
+  r.draft.options.push(o);
+  return r;
+}
+
+test("overnight rest can cross midnight and must fit the next confirmed start", () => {
+  const r = overnightTrip();
+  assert.equal(validationReport(r).timelines![0]!.status, "estimated");
+  const read = () =>
+    JSON.parse(
+      auditInput({ prompt: r.words![0]!, notes: [], today: "2027-02-01" }, r),
+    ).reader.options[0].calculation.join("\n");
+  assert.match(read(), /到 次日 06:00/);
+  assert.doesNotMatch(read(), /超出/);
+  const next = r.draft.options[1]!.timing!;
+  next.start = "05:30";
+  r.words!.push("次日改为05:30出发。");
+  assert.equal(validationReport(r).timelines![0]!.shortfall, 30);
+  assert.match(read(), /次日 05:30/);
+  r.brief.dates = ["2027-06-05", "2027-06-07"];
+  delete r.brief.dayCount;
+  assert.equal(validationReport(r).timelines![0]!.status, "conditional");
+  r.brief.dates[1] = "2027-06-06";
+  assert.equal(validationReport(r).timelines![0]!.shortfall, 30);
+  delete next.start;
+  assert.equal(validationReport(r).timelines![0]!.status, "conditional");
+  assert.match(read(), /次日.*待核/);
+  r.draft.decision = "infeasible";
+  r.draft.options.pop();
+  assert.ok(rules(r).includes("timing_proof"));
+});
+
+test("a rest cannot hide a late journey, explicit limit, final day or independent choice", () => {
+  const r = overnightTrip();
+  const t = time(r);
+  const trial = () => evaluateTiming(r.brief, t);
+  assert.equal(trial().proof, false);
+  r.brief.limits = [{ maxMinutes: 500 }];
+  assert.equal(trial().metrics.shortfall, 100);
+  r.brief.limits = [{ available: { start: "20:00", end: "23:00" } }];
+  assert.equal(trial().metrics.shortfall, 420);
+  r.brief.limits = [];
+  r.brief.dayCount = 1;
+  assert.equal(trial().metrics.shortfall, 360);
+  r.brief.dayCount = 2;
+  t.start = "23:00";
+  assert.equal(trial().metrics.shortfall, 60);
+  t.start = "20:00";
+  r.draft.decision = "comparison";
+  r.draft.options[1]!.timing!.start = "05:30";
+  assert.equal(validationReport(r).timelines![0]!.status, "conditional");
+});

@@ -4,10 +4,11 @@ import type { EditorialReview, Review } from "./contract.ts";
 import { reviewAdvice } from "./editorial.ts";
 import { readerFindings } from "./reader.ts";
 import { projectGuide } from "./projection.ts";
+import { modeLimitFindings } from "./budgets.ts";
 import { routeFindings } from "./route.ts";
 import { checkCalendar } from "./calendar.ts";
 import {
-  evaluateTiming,
+  optionTiming,
   supportedGate,
   decisionTimings,
   type DecisionMetrics,
@@ -235,6 +236,7 @@ function guideFindings(review: Review, totals?: RouteTotals[]) {
       );
   }
   routeFindings(review, sources, issues);
+  issues.push(...modeLimitFindings(brief, draft.groups, draft.routes ?? []));
   issues.push(...readerFindings(projectGuide(review), brief.limits, totals, draft.routes));
   if (!brief.fixed.every((f) => safeText(f.name)))
     issue("public_text", "已定事项含私人信息、链接或嵌入内容，需移除", ["brief"]);
@@ -320,10 +322,7 @@ export function documentFindings(
     .flatMap((s) => clockText(s).split(/[。；，,;\n]/u))
     .filter((s) => transportSchedule.test(s));
   const trialTimes = new Map(
-    options.map((o) => [
-      o,
-      o.timing ? evaluateTiming(brief, o.timing).requiredDeparture : undefined,
-    ]),
+    options.map((o, i) => [o, optionTiming(brief, draft, i)?.requiredDeparture]),
   );
   const checkStatement = (text: string, owners: typeof options, target: string) => {
     for (const part of text.split(/[。；，,;\n]/u)) {

@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
+function modelInput(request) {
+  const { content } = JSON.parse(request).input.find((part) => part.role === "user");
+  return JSON.parse(typeof content === "string" ? content : content[0].text);
+}
+
 // Reuse the CLI harness and check the actual questions, not just model prompts.
 export async function discovery({ run, cli, replies, requests, draft, approved, unchanged }) {
   const start = requests.length;
@@ -90,6 +95,7 @@ export async function discovery({ run, cli, replies, requests, draft, approved, 
     initial,
     brief,
     first,
+    { ...next, rejected: "not in the reply" },
     next,
     again,
     settled,
@@ -123,8 +129,21 @@ export async function discovery({ run, cli, replies, requests, draft, approved, 
   );
   assert.equal(result.outcome.value.data.status, "saved", JSON.stringify(result.outcome.value));
   const model = requests.slice(start);
-  assert.equal(model.length, 14);
+  assert.equal(model.length, 15);
   assert.doesNotMatch(model.join(""), /PRIVATE-FOUR/);
+  // A correction must see exactly the same offered choices as the first interpretation.
+  const choices = [
+    { need: "photo", turns: ["turn-1"] },
+    { need: "travel", turns: ["turn-1"] },
+  ];
+  assert.deepEqual(modelInput(model[1]).priorChoices, []);
+  assert.deepEqual(modelInput(model[3]).priorChoices, choices);
+  assert.deepEqual(modelInput(model[4]).priorChoices, choices);
+  assert.equal(modelInput(model[4]).invalid.rejected, "not in the reply");
+  assert.deepEqual(modelInput(model[6]).priorChoices, [
+    { need: "photo", turns: ["turn-1", "turn-2"] },
+    choices[1],
+  ]);
   const audit = model.at(-2);
   assert.match(audit, /想拍湖面倒影/);
   assert.match(audit, /turn-4/);
@@ -270,7 +289,8 @@ export async function discovery({ run, cli, replies, requests, draft, approved, 
   replies.push(
     { requests: initial.requests.map((n) => ({ ...n, open: false })) },
     route,
-    advice,
+    only,
+    { outline },
     route,
     unknown,
     timed,
@@ -278,10 +298,10 @@ export async function discovery({ run, cli, replies, requests, draft, approved, 
   );
   const runRoute = await run("--prompt", prompt + "，坐火车，第二天全程不超过300分钟");
   const unresolved = await respond(runRoute.runId, "删掉次要项目", /490.*300/);
+  assert.ok(requests.some((request) => request.includes("只补 outline")));
   assert.equal(unresolved.outcome.value.data.status, "saved");
   assert.equal(unresolved.outcome.files.length, 1);
-  const { content } = JSON.parse(requests.at(-2)).input.find((part) => part.role === "user");
-  const planned = JSON.parse(typeof content === "string" ? content : content[0].text).brief;
+  const planned = modelInput(requests.at(-2)).brief;
   assert.deepEqual(planned.openChecks, [{ day: 2, condition: unknown.outline[1].criticalUnknown }]);
   assert.equal(planned.conditional, undefined);
   assert.match(requests.at(-1), /回程班次未知/);

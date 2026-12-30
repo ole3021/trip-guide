@@ -1,7 +1,14 @@
 import { ask, code, loomInputSchema, workflow, type CodeContext } from "@intloom/loom-sdk";
 import type { Brief, Draft, EditorialReview } from "./src/contract.ts";
 import { deliver, needsRevision, resultSchema } from "./src/deliver.ts";
-import { plan, orient, propose, scope, type proposalSchema } from "./src/planning.ts";
+import {
+  plan,
+  orient,
+  propose,
+  scope,
+  estimateRoute,
+  type proposalSchema,
+} from "./src/planning.ts";
 import { wikidataPoints } from "./src/wikidata.ts";
 import { matchCity, readGazetteer, type Point } from "./src/gazetteer.ts";
 import { clean, isGazetteer, readRequest } from "./src/research.ts";
@@ -9,7 +16,14 @@ import { checkOffer, review, verdict, words } from "./src/review.ts";
 import { guide, editGuide, type Edition } from "./src/edition.ts";
 import { evidenceIndex, loadResearch } from "./src/research-tools.ts";
 import { audit } from "./src/audit.ts";
-import { answered, assessNeeds, priorities, question, type Conversation } from "./src/decisions.ts";
+import {
+  answered,
+  assessNeeds,
+  priorChoices,
+  priorities,
+  question,
+  type Conversation,
+} from "./src/decisions.ts";
 import type { z } from "zod";
 import { routeCheck } from "./src/route.ts";
 import { checkCommitments, checkDocument } from "./src/validate.ts";
@@ -212,20 +226,22 @@ const save = code({
 export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSchema })
   .step("load", load)
   .step("orient", orient, { input: (data) => JSON.stringify(data) })
-  .map(
-    "seed",
-    ({ requests }, { steps }): Discovery => ({
-      trip: { ...steps.load!, requests, turns: [], changes: [] },
-      issues: [],
-      done: false,
-    }),
-  )
+  .map("seed", ({ requests }, { steps }): Discovery => ({
+    trip: { ...steps.load!, requests, turns: [], changes: [] },
+    issues: [],
+    done: false,
+  }))
   .repeat(
     "explore",
     (flow) =>
       flow
         .step("interpret", scope, {
-          input: (input) => JSON.stringify({ trip: input.trip, previous: input.brief }),
+          input: (input) =>
+            JSON.stringify({
+              trip: input.trip,
+              previous: input.brief,
+              priorChoices: priorChoices(input.trip),
+            }),
         })
         .step("checkIntent", confirm, {
           input: (brief, { loop }) => ({ brief, state: loop.input }),
@@ -236,7 +252,13 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
         })
         .step("correctIntent", scope, {
           input: ({ brief, issues }, { loop: { input } }) =>
-            JSON.stringify({ trip: input.trip, previous: input.brief, invalid: brief, issues }),
+            JSON.stringify({
+              trip: input.trip,
+              previous: input.brief,
+              priorChoices: priorChoices(input.trip),
+              invalid: brief,
+              issues,
+            }),
         })
         .step("checkCorrection", confirm, {
           input: (brief, { loop }) => ({ brief, state: loop.input }),
@@ -247,10 +269,36 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
         })
         .step("propose", propose, {
           input: ({ brief, trip, research }) => JSON.stringify({ brief, trip, research }),
+          route: {
+            select: (proposal, { steps }) => {
+              const { brief, trip } = steps.checkCorrection ?? steps.checkIntent!;
+              if (
+                brief.request !== "guide" ||
+                brief.mode === "free" ||
+                brief.stop ||
+                /\/stop\b/iu.test(trip.turns?.at(-1)?.answer ?? trip.prompt) ||
+                proposal.conflict ||
+                question(proposal, brief.needs)
+              )
+                return "ready";
+              const count = brief.mode === "area" ? 1 : (brief.dayCount ?? brief.dates.length);
+              return proposal.outline?.length === count ? "ready" : "missing";
+            },
+            cases: { ready: "preflight", missing: "estimateRoute" },
+          },
         })
-        .step("preflight", preflight, {
+        // A missing estimate is the planner's omission. Repair it before deciding
+        // whether there is a real tradeoff to take back to the traveler.
+        .step("estimateRoute", estimateRoute, {
           input: (proposal, { steps }) => {
             const { brief, trip } = steps.checkCorrection ?? steps.checkIntent!;
+            return JSON.stringify({ brief, trip, proposal });
+          },
+        })
+        .step("preflight", preflight, {
+          input: (_, { steps }) => {
+            const { brief, trip } = steps.checkCorrection ?? steps.checkIntent!;
+            const proposal = { ...steps.propose!, ...steps.estimateRoute };
             return { proposal, brief, trip };
           },
         })

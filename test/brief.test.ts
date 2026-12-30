@@ -4,6 +4,7 @@ import { briefSchema, type Brief, type Need } from "../src/contract.ts";
 import {
   answered,
   assessNeeds,
+  priorChoices,
   checkNeeds,
   question,
   type Conversation,
@@ -390,4 +391,31 @@ test("protected participant roles do not duplicate the changing itinerary horizo
     brief.needs[0]!.actor = actor;
     assert.deepEqual(checkNeeds(brief, trip), []);
   }
+});
+
+test("choice history counts visible groups and keeps a deferred preference distinct from consent", () => {
+  const proposal = {
+    primary: "湖边",
+    comparisons: [],
+    choices: [{ ...photo.choice, need: "photo" }],
+  };
+  const first = answered(proposal, [photo, show], "摄影方式还没想好，想听民歌");
+  const next = answered(
+    { ...proposal, choices: [{ need: "photo", question: "题材？", options: ["水", "街"] }] },
+    [photo],
+    "现场看情况",
+    1,
+  );
+  assert.deepEqual(priorChoices({ ...trip, turns: [first, next] }), [
+    { need: "photo", turns: ["turn-1", "turn-2"] },
+    { need: "show", turns: ["turn-1"] },
+  ]);
+  const deferred: Need = {
+    ...need("photo", next.answer, "preference", "experience"),
+    origin: next.turnId,
+  };
+  assert.equal(question(proposal, [deferred]), undefined);
+  assert.ok(question(proposal, [photo]));
+  assert.ok(question({ ...proposal, question: "要增加一天吗？" }, [deferred]));
+  assert.ok(question(proposal, [{ ...deferred, origin: "prompt" }]));
 });

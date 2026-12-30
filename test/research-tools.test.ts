@@ -416,3 +416,150 @@ test("agent research never sends or indexes labeled traveler and messaging detai
   await f.search("plan", query("杭州湖边摄影"));
   assert.equal(f.calls[0], "杭州湖边摄影");
 });
+
+test("a failed first read gets the remaining request before a covered topic gets two", async () => {
+  const f = fixture();
+  await f.search("plan", query("first"), query("second"), query("third"), query("fourth"));
+  assert.equal(f.calls.length, 12);
+  const original = f.web.read;
+  f.web.read = async (input) => {
+    if (input.url.endsWith("/late-1")) {
+      f.calls.push(input.url);
+      return { status: "timed_out" };
+    }
+    return original(input);
+  };
+  const r = await f.search("plan", query("early"), query("late"));
+  assert.deepEqual(f.calls.slice(12), [
+    "early",
+    "late",
+    "https://example.org/early-1",
+    "https://example.org/late-1",
+    "https://example.org/late-2",
+  ]);
+  assert.deepEqual(
+    r.checks.slice(-2).map((c) => c.sourceIds),
+    [["s9"], ["s10"]],
+  );
+  assert.equal(r.remaining, 3);
+});
+
+test("challenge and navigation pages cost requests but no page slots or source IDs", async () => {
+  const f = fixture();
+  const urls = ["challenge", "menu", "article"].map((p) => "https://example.org/" + p);
+  f.web.search = async ({ query }) => {
+    f.calls.push(query);
+    return {
+      status: "ok",
+      retrievedAt: received,
+      results: urls.map((url) => ({ url, title: query, snippet: "" })),
+    };
+  };
+  f.web.read = async ({ url }) => {
+    f.calls.push(url);
+    return {
+      status: "ok",
+      url,
+      text: [
+        "Enable JavaScript and cookies to continue.",
+        "首页 | 搜索 | 网站地图\n登录",
+        "仅现场购票",
+      ][urls.indexOf(url)]!,
+      retrievedAt: received,
+      truncated: false,
+    };
+  };
+  const r = await f.search("propose", query("tickets"));
+  assert.deepEqual(f.calls, ["tickets", ...urls]);
+  assert.equal(r.requests, 4);
+  assert.deepEqual(r.checks, [{ query: "tickets", sourceIds: ["s1"], status: "read" }]);
+  assert.equal((await f.read("propose", "s1")).pages[0]!.text, "仅现场购票");
+  assert.match(r.diagnostics.join(), /缺少可引用/);
+  assert.equal(f.data.has("source-s2"), false);
+});
+
+test("redirects share one original, without turning an experience into a reference", async () => {
+  const f = fixture();
+  const target = "https://example.org/field";
+  const direct = "https://example.org/rule";
+  f.web.search = async ({ query }) => {
+    f.calls.push(query);
+    const urls = query === "report" ? [target] : ["https://example.org/alias", target];
+    if (query === "another") urls.push(direct);
+    return {
+      status: "ok",
+      retrievedAt: received,
+      results: urls.map((url) => ({ url, title: query, snippet: "" })),
+    };
+  };
+  f.web.read = async ({ url }) => {
+    f.calls.push(url);
+    return {
+      status: "ok",
+      url: url === direct ? direct : target,
+      text: "馆内常设展",
+      retrievedAt: received,
+      truncated: false,
+    };
+  };
+  const report = await f.search("propose", query("report", "experience"));
+  assert.equal(report.pages[0]?.lookup, "experience");
+  const empty = await f.search("plan", query("tickets"));
+  assert.deepEqual(empty.checks.at(-1), { query: "tickets", status: "no_page", sourceIds: [] });
+  const r = await f.search("repair", query("another"));
+  assert.deepEqual(r.checks.at(-1)?.sourceIds, ["s2"]);
+  assert.deepEqual(
+    r.pages.map((p) => [p.url, p.lookup]),
+    [
+      [target, "experience"],
+      [direct, "reference"],
+    ],
+  );
+  assert.equal(f.calls.filter((s) => s === target).length, 1);
+  assert.deepEqual(await readIds(f, "repair"), []);
+});
+
+test("a redirected URL counts for its topic and its destination is never fetched twice", async () => {
+  const f = fixture();
+  const target = "https://example.org/canonical";
+  f.web.search = async ({ query }) => ({
+    status: "ok",
+    retrievedAt: received,
+    results: [
+      { title: query, snippet: "", url: query === "first" ? "https://example.org/first" : target },
+    ],
+  });
+  f.web.read = async ({ url }) => {
+    f.calls.push(url);
+    return { status: "ok", url: target, text, retrievedAt: received, truncated: false };
+  };
+  const r = await f.search("plan", query("first"), query("second"));
+  assert.deepEqual(f.calls, ["https://example.org/first"]);
+  assert.equal(r.requests, 3);
+  assert.deepEqual(
+    r.checks.map((c) => c.sourceIds),
+    [["s1"], ["s1"]],
+  );
+  assert.equal(r.pages[0]?.url, target);
+});
+
+test("an unsegmented query surfaces a useful original line and keeps the body unchanged", async () => {
+  const f = fixture();
+  const body = [
+    "首页 导航 资讯 网站地图",
+    "古桥交通接驳末班 联系人：测试甲",
+    "游客服务中心的大厅内布置了关于古桥历史的展览。",
+    "末班接驳从古桥返回的发车时间为17:30。",
+  ].join("\n");
+  f.web.read = async ({ url }) => ({
+    status: "ok",
+    url,
+    text: body,
+    retrievedAt: received,
+    truncated: false,
+  });
+  const r = await f.search("plan", query("古桥交通接驳末班"));
+  assert.match(r.pages[0]!.summary, /17:30/);
+  assert.doesNotMatch(JSON.stringify(r), /测试甲|网站地图/);
+  assert.equal((await f.read("plan", "s1")).pages[0]!.text, body);
+});

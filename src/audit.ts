@@ -3,7 +3,7 @@ import { z } from "@intloom/loom-sdk/zod";
 import { text, type EditorialReview } from "./contract.ts";
 import type { Conversation } from "./decisions.ts";
 import { indexResearch, readEvidence } from "./research-tools.ts";
-import { timingLines, gateLines } from "./decision-timing.ts";
+import { optionTiming, gateLines } from "./decision-timing.ts";
 import { validateTrip } from "./validation.ts";
 import { visitIdea } from "./projection.ts";
 import { assemble } from "./deliver.ts";
@@ -41,11 +41,11 @@ export const audit = agent({
 先从 trip 的原话、附件和实际展示的选项与回答独立列出本次委托、优先级、人员、时限、可改范围及排除项。后来的选择仅覆盖相关部分，按展示顺序还原序号、混搭、全否和授权代选。输出形式直接对照原话检查 reader，不要求单独的索引条目。独立核对 brief，即使遗漏不在 brief.needs 里，也必须报 issues，并标记 briefConflict=true 要求先纠正需求。brief 记录的 decision 需有实际原话或回答支持，不能用提案或模型解释代替用户决定。
 逐轮对照 trip.turns 和 trip.changes。检查每条变动的 turnId、quote 在语义上是否授权该字段从 before 变到 after，尤其是交通、目的地、天数、预算和已订事项。即使改动有摘录也要查是否答非所问。审查未登记的重要未知项、此前否决过的候选和所有假设。影响首选的未知不能当作授权。conditional 只给条件化建议，至少一项 gap，所有 unresolved 均为 gap，核对假设、后果、改选或核实办法。用户不愿再答时不强求确认。
 可用 validateTrip 查看本稿的确定性校验、耗时和具体冲突。必须按 sourceId 用 readEvidence 读取本稿每条引用依赖的网页，含关键接驳，即使已有人审核过。出现 approvedCopy 时，逐项比较编辑前后的表述。只有标题、简介、分组标题与建议、活动的 summary、why、how、notes 能编辑。其余字段沿用原稿。原有 risks、check 的内容如在同一活动的提示里重述且适用条件不变，不算新增事实。新增事实、改变建议或丢失条件均不通过。
-若有 brief.openChecks，逐项确认已通过本组 routes.resolves 的原文真正解决，包括变更方案后仍依赖的条件。无关、过时或只覆盖部分的引文不能解锁指南。对于 conditional，核对每个待核前提的判断办法、采用条件、失去什么与收缩方案。限制本身遵守用 respected，仍待查能否满足的限制用 gap 并引用具体核查或补救。
+若有 brief.openChecks，逐项确认已通过本组 routes.resolves 的原文真正解决，包括变更方案后仍依赖的条件。若改变走法消除了某个依赖，确认替代路线本身有适用原文、仍保留核心体验、相邻环节已重算。无关、过时或只覆盖部分的引文不能解锁指南。对于 conditional，核对每个待核前提的判断办法、采用条件、失去什么与收缩方案。限制本身遵守用 respected，仍待查能否满足的限制用 gap 并引用具体核查或补救。
 有 calculation 时，这是程序生成并展示的同一时间链。核对题设、来源、段落完整性和相邻衔接，不能把估算说成承诺。条件化试算仅供决定是否继续，按该承诺检查。未核实而明确不采用的分支，无需补成可执行行程。核查关键体验有可实践的做法，核实失败能及时停止或缩减；不因如实列出的未知本身拒稿。若计算依赖缺失的段、已知硬条件被忽略、行动或结论与试算相悖，须指出具体哪一项和影响。
 有 routes 时逐段核对首尾、住宿、用餐、停车、等待和缓冲，找出遗漏和重复项。检查范围是全程还是景区内，时间区间和删减后的衔接是否现实。用 stress 逐项试算返程提前、交通改变、删除未选项。指出最先受影响的窗口和应变办法。假设变化本身无需拒稿，原方案漏算、依赖未选项或缺少必要提醒才报 issues。
 逐项审 reader。重要体验方向不明且有实质差异时，应在作主张前给短选项集中询问。未获授权而代选、无视明确选择或将局部拒绝扩大，均须报错。只比较或答疑时应直接解决原题，逐个核对题设和计算。自理和背景只影响边界，不得变成预约或额外安排。已订资格和范围必须逐人逐项成立。
-反向核对每个目标、地点、首选、备选及答复选项的价值与来由。检查它怎样满足某项需要、有何具体玩法、约束与条件。标题、标签或泛泛提及不算交付。核查时间总量、步行、转场和替代可行性。逐个核实原文发布者、对象、时效、例外、否定和相互矛盾处。按用户的取舍区分必要条件与可放弃的细节。缺少前者时不得选为首选，缺少后者时检查活动本身能否独立成立、是否如实说明缺口。未查明不等于不可行。只有已证实的冲突可给 infeasible。
+反向核对每个目标、地点、首选、备选及答复选项的价值与来由。检查它怎样满足某项需要、有何具体玩法、约束与条件。标题、标签或泛泛提及不算交付。核查时间总量、步行、转场和替代可行性。按真实起讫点分别检查单程、连续和每日累计限制，核对分项是否漏段、混入等待或把旅客可接受的上限冒充实际时长。逐个核实原文发布者、对象、时效、例外、否定和相互矛盾处。按用户的取舍区分必要条件与可放弃的细节。缺少前者时不得选为首选，缺少后者时检查活动本身能否独立成立、是否如实说明缺口。未查明不等于不可行。只有已证实的冲突可给 infeasible。
 模拟出发后只能读 reader，按 experience-planning 复核核心体验。能否找到位置、判断何时到、准备什么、现场怎么做和何时离开？选最有影响的意外，如亮灯变化、错过预约、天气或人流变化、餐馆关门，检查是否给出改选信号、行动、额外耗时与后程影响。备选能否保住目标或说明损失？仅有余量才去的项目不得默认选中。指南中 fulfilled 的 experience 和 alternative 须至少引用一处对应首选或可用备选的 how、notes.body 或 idea 中的具体行动。
 单独读一项、换掉前一项、额外加入共享备选时，内容仍应成立。原顺序和转场建议归入安排，预约、当期场次与票务不可套给同址项目、其他日期或收到指南的人。区分关键条件未核实的候选与到场仍会变化的余量。只修正会误导选择或造成遗漏的内容，不为措辞偏好或格式倾向拒绝交付。
 核对原话是否仅要求额外选择。alternative 需要引用未选的独立可用候选，不能把它强塞进首选；只能提供待核候选时，用 gap 引用具体缺口，不得声称已落实。独立判断后再看 brief.needs 的 task，错误归类要报 issues。按 id 而非标题关联每个活动和答复，用 arrangement- 加安排 id、option- 加序号、guide 或 answer。既不可把真正遗漏说成缺口，也不可因不影响决定的次要信息缺失而拒绝交付。每个 brief.needs 中的 id 恰给一条 checks。已解决用 fulfilled，背景、自理、排除与限制被遵守用 respected，说明真实缺口及其影响和核查方法用 gap，遗漏或错误用 failed。缺口须引用读者看得到的具体待核说明或补救办法。已可独立完成一部分时，还要引用可行的安排。未核实的部分不可列为首选。evidence 逐项关联 targets 中的键，并从该目标可见的一个字段摘录足以定位的连续短语 quote。安排键对应其活动、地点或安排内容，选项从 1 起编号。逐项覆盖所有安排（含未选候选）或全部答复选项。同一项可服务多个需求。背景、自理和限制只需核对是否遵守，无需摘录。独立判断交付深度，用户只委托选区域、方式或准备策略时，guide 内的具体建议可以直接满足 support，无需虚构活动。
@@ -79,7 +79,7 @@ function targets({ draft, brief, research }: Candidate) {
           o.name,
           o.tradeoff,
           o.condition,
-          ...timingLines(brief, o.timing),
+          ...(optionTiming(brief, draft, i)?.lines ?? []),
           ...o.facts.map((f) => f.claim),
         ],
       });
@@ -151,9 +151,9 @@ export function auditInput(trip: Conversation, review: EditorialReview, approved
       ? {
           ...draft,
           gaps: research.gaps,
-          options: draft.options.map(({ timing, ...o }) => ({
+          options: draft.options.map(({ timing, ...o }, i) => ({
             ...o,
-            ...(timing && { calculation: timingLines(brief, timing) }),
+            ...(timing && { calculation: optionTiming(brief, draft, i)!.lines }),
             facts: o.facts.map(({ quote, ...fact }) => fact),
           })),
         }

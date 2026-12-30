@@ -207,3 +207,11 @@ test("a booking at 19:00 cannot confirm morning entry at 09:00", () => {
   booked.evidence = "已约苏博本馆 19:00–20:00";
   assert.match(checkCommitments(copy.brief, [booked.evidence]).join(" "), /预约时段/);
 });
+
+test("reader controls do not authorize skipping commitments or adding activities", () => {
+  const guide = assemble(suzhou);
+  const text = renderGuide(guide);
+  assert.doesNotMatch(text, /可以换、加、跳过|把一天留空/);
+  assert.match(text, /保留.*预约.*重新核对.*交通/);
+  assert.match(text, /删去安排不会取消预约，时间不会自动顺延/);
+});

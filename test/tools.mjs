@@ -271,6 +271,15 @@ try {
       );
       return;
     }
+    if (scenario === "admission advice") {
+      assert.equal(result.files.length, 1);
+      const text = await readFile(result.files[0].path, "utf8");
+      for (const copy of [model.at(-1), text]) {
+        assert.match(copy, /核实凭证能否重复使用/);
+        assert.doesNotMatch(copy, /确认凭证/);
+      }
+      return;
+    }
     if (scenario === "unavailable question") {
       assert.equal(result.files.length, 1);
       assert.match(await readFile(result.files[0].path, "utf8"), /待核对.*未配置网页检索/);
@@ -564,6 +573,26 @@ try {
       120,
       "saved",
       "青湾拍水面倒影，湖岸步道开放吗？",
+    );
+    const admission = (condition) => ({
+      ...answer,
+      options: [{ ...answer.options[0], condition }],
+    });
+    const instruction = admission("请向主办方确认凭证能否重复使用。开放后再去。");
+    await replay(
+      "admission advice",
+      [orient, ask, proposal, instruction, checked],
+      120,
+      "saved",
+      "青湾拍水面倒影，湖岸步道再次入场前要核对什么？",
+    );
+    const privateAnswer = admission("确认凭证：DEMO1234。开放后再去。");
+    await replay(
+      "private confirmation",
+      [orient, ask, proposal, privateAnswer, privateAnswer],
+      120,
+      "needs_revision",
+      "青湾拍水面倒影，湖岸步道再次入场前要核对什么？",
     );
     const over = structuredClone(uncited);
     over.arrangements[0].walkingMinutes = 20;

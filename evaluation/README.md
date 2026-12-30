@@ -4,7 +4,56 @@ These scripts are optional. The Loom, package checks and CI never invoke them. T
 
 Each case starts with the same prompt for a professional travel advisor, the previous Loom and the build under test. Each advisor sees only its own conversation. Another session plays the traveler from the hidden disclosure rules. The conversation can diverge, including the constraints ultimately disclosed. A fourth role grades the three anonymous conversations and delivered Markdown in a fresh session. It gives zero for missing outputs. The same model plays all roles, and format can reveal the author. These are exploratory observations.
 
-## Run locally
+## Fresh online comparison
+
+See [the online results](LIVE.md) for the original baseline, additional rounds, scope of the verification and failure cases. Each run must start in a new directory. Copy only scripts, test inputs and built packages. Do not copy consultation directories, web responses or scores. The live runner rejects `TRIP_REPLAY_DISCOVERY`. The pinned pre-PR build differs from the offline comparison below.
+
+Use Node with TypeScript stripping, the pinned local dependencies and a signed-in Codex CLI. The program invokes real models. Each consultation allows up to 48 advisor calls, six simulated replies and 20 web searches plus reads **combined**. Judges and travelers cannot access the relay. Costs, throttling and elapsed time depend on the configured services. Use only synthetic travelers without personal information. Keep the resulting private directory out of source control.
+
+From the repository root in a new shell, prepare the two builds and an empty queue.
+
+```sh
+set -eu
+umask 077
+unset TRIP_REPLAY_DISCOVERY
+mkdir -p .local
+run_dir=$(mktemp -d .local/live-XXXXXX)
+cp evaluation/{cases.json,orders.json,rubric.json,pairs.mjs,web.mjs,audit-run.mjs} "$run_dir/"
+mkdir "$run_dir/previous-src" "$run_dir/queue"
+git archive fea06ad1d47541d69a85b68dfc98840436200b3e | tar -xf - -C "$run_dir/previous-src"
+node_modules/.bin/intloom loom build "$run_dir/previous-src"
+cp -R "$run_dir/previous-src/dist" "$run_dir/fea06ad"
+bun run build
+cp -R dist "$run_dir/candidate-dist"
+export TRIP_WEB_QUEUE="$PWD/$run_dir/queue"
+echo "$TRIP_WEB_QUEUE"
+```
+
+Start **one** web relay in a separate shell. Keep web credentials in that process only. The published observations used a host with live search and page opening. If using a different provider, identify it in any new report. A portable relay is provided for a trusted module that default-exports an Intloom WebProvider. For example, with an adjacent Intloom source checkout and a Tavily key set only in the worker shell, create the module under `.local`. Substitute the queue path printed above.
+
+```sh
+cat > .local/provider.mjs <<'JS'
+import { tavilyProvider } from "../../intloom/packages/kernel/src/tools/tavily.ts";
+if (!process.env.TAVILY_API_KEY) throw Error("Missing worker credential");
+export default tavilyProvider(process.env.TAVILY_API_KEY);
+JS
+node evaluation/web-worker.mjs /absolute/path/to/queue .local/provider.mjs
+```
+
+The protocol also supports a host-managed relay. Each fresh UUID has a JSON `.req` carrying `{id, started, type, input}`. Dispatch only the supplied public search or page read. Atomically publish the WebProvider result in `.reply`, then rename the request to `.done`. An unsuccessful read must remain a failure. Do not supply an answer, curated results or a previous consultation. The adapter limits reads to links discovered within this consultation. It times out after 58 seconds. Keep all queue files for the audit.
+
+Run from the original shell, then stop the worker after the final requests finish.
+
+```sh
+node "$run_dir/pairs.mjs" live "$run_dir/candidate-dist"
+node "$run_dir/pairs.mjs" judge
+node "$run_dir/pairs.mjs" report "$run_dir/candidate-dist"
+node "$run_dir/audit-run.mjs" --live --queue "$TRIP_WEB_QUEUE"
+```
+
+The CLI's built-in search stays disabled. The advisor requests searches and reads through the application, and both Loom arms use the actual Kernel with that provider. `web.json` counts outgoing provider requests, including failures. The audit also counts distinct successful pages seen in model inputs. The optional public Wikidata location lookup is a separate GET outside this accounting. The audit checks the logs and queue correspondence. It cannot certify provider freshness or whether a cited sentence is true.
+
+## Historical offline comparison
 
 This requires a signed-in Codex CLI supporting the flags and model in [pairs.mjs](pairs.mjs), the repository dependencies and a checkout containing the baseline commit. The runs consume model usage. A full run allows up to 28 advisor calls per Loom consultation, seven per general consultation, six user replies per consultation and one judge per case. No model calls are needed for the regular unit and scripted Kernel tests.
 
@@ -32,7 +81,7 @@ Each invocation writes a fresh consultation directory and refuses to overwrite p
 
 To isolate a change after discovery, prepare a new iteration as above and set `TRIP_REPLAY_DISCOVERY` to the previous run directory for the candidate command. The adapter reuses the recorded discovery calls only while the full requests and questions match, ignoring time of day within the same UTC date. It stops on divergence. The planner, reviewer, editor and judge receive fresh calls. The report counts all calls for the reconstructed path, including reused calls marked `replayed` in `calls.json`. Elapsed time covers only this run. Report the incremental cost separately.
 
-## What the checks establish
+## What the offline checks establish
 
 - The two Loom arms execute the actual Intloom Kernel with a local Responses adapter. Its provider name is a placeholder. Each inference uses a fresh read-only Codex session with memory, web search and subagents disabled. The advisor can request the Loom's own tools via the adapter. The Kernel web provider is disabled.
 - The audit checks CLI session separation, unplanned tool use, separation of the hidden scenario from the advisor, the judge inputs and the final files. `report.json` distinguishes Kernel success, application status, delivered text, a complete guide and v3 compatibility. When a JSON file exists the report parses it and compares the rendered Markdown with the actual file.
