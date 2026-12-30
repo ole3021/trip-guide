@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { checkCommitments } from "../src/commitments.ts";
 import type { Brief } from "../src/contract.ts";
-import { suzhou } from "../src/suzhou.ts";
+import { suzhou } from "./fixtures/suzhou.ts";
 
 type Fixed = Brief["fixed"][number];
 

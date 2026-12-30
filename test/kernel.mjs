@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { discovery } from "./discovery.mjs";
-import { onlineCheck } from "./online.mjs";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
@@ -11,6 +10,14 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 const build = resolve(process.argv[2] ?? "dist");
+const manifest = JSON.parse(await readFile(join(build, "loom.json"), "utf8"));
+assert.deepEqual(Object.keys(manifest.entries), ["main"]);
+assert.equal(manifest.entries.main.entry.export, "default");
+const pkg = JSON.parse(await readFile(join(build, "package.json"), "utf8"));
+assert.equal(pkg.exports["."].import, manifest.entries.main.entry.module);
+const entry = await import(pathToFileURL(join(build, pkg.exports["."].import)));
+assert.deepEqual(Object.keys(entry), ["default"]);
+assert.equal(entry.default.kind, "workflow");
 const { guideSchema } = await import(pathToFileURL(join(build, "src/contract.js")));
 const { renderGuide } = await import(pathToFileURL(join(build, "src/deliver.js")));
 const root = await mkdtemp(join(tmpdir(), "trip-guide-"));
@@ -47,10 +54,6 @@ const requests = [];
 const server = createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += chunk;
-  if (req.url === "/api/trips") {
-    res.writeHead(503, { "Retry-After": "60" });
-    return res.end();
-  }
   requests.push(body);
   const reply = replies.shift();
   res.writeHead(reply ? 200 : 400, { "content-type": "application/json" });
@@ -93,38 +96,11 @@ async function cli(...args) {
 }
 
 try {
-  const run = (...args) => cli("run", build, "--work-dir", work, "--entry", ...args);
-  const sample = (await run("sample")).result.outcome;
-  assert.equal(sample.status.reason, "completed");
-  assert.equal(sample.files.length, 2);
-  assert.equal(requests.length, 0);
-  const json = await readFile(sample.files.find((f) => f.path.endsWith(".json")).path, "utf8");
-  assert.deepEqual(
-    JSON.parse(json).groups.map((group) => group.pool.length),
-    [2, 5, 2],
-  );
-  const historical = JSON.parse(json);
-  assert.match(historical.arrangements.find((a) => a.id === "night").pending, /是否开航/);
-  assert.deepEqual(historical.arrangements.find((a) => a.id === "listen").alternatives, [
-    "exhibit",
-    "tea",
-  ]);
-  assert.deepEqual(historical.arrangements.find((a) => a.id === "afternoon").alternatives, ["tea"]);
-  assert.doesNotMatch(JSON.stringify(historical.activities), /黄金印/);
-  assert.doesNotMatch(json, /"quote"|"trigger"|"when"/);
-  const next = (await run("sample")).result.outcome;
-  assert.notEqual(next.runId, sample.runId);
-  assert.equal(await readFile(next.files.find((f) => f.path.endsWith(".json")).path, "utf8"), json);
-
-  const manage = async (prompt) => {
-    const { outcome } = (await run("preferences", "--prompt", prompt)).result;
-    assert.equal(outcome.status.reason, "completed");
-    assert.deepEqual(outcome.files, []);
-    return outcome.value.data;
+  let runs = 0;
+  const run = (...args) => {
+    runs++;
+    return cli("run", build, "--work-dir", work, ...args);
   };
-  assert.deepEqual(await manage("show"), { enabled: false, preferences: [] });
-  assert.equal((await manage("enable")).enabled, true);
-  assert.equal(requests.length, 0);
   const provider = "openai_compatible";
   await cli(
     "provider",
@@ -231,7 +207,7 @@ try {
     };
     if (scenario === "booking") {
       replies.push(orient, invented, invented);
-      const rejected = await run("main", "--prompt", "想去杭州水边走走，考虑游船");
+      const rejected = await run("--prompt", "想去杭州水边走走，考虑游船");
       assert.equal(rejected.result.outcome.value.data.status, "needs_revision");
       assert.match(rejected.result.outcome.value.data.issues.join(" "), /原输入/);
       assert.deepEqual(rejected.result.outcome.files, []);
@@ -264,10 +240,9 @@ try {
       replies.push(invalid, invalid);
     } else replies.push(draft, approved, unchanged);
 
-    const start = await run(
-      "main",
-      ...(interactive ? ["--file", file, "--file", catalog] : ["--prompt", "杭州水边随拍"]),
-    );
+    const start = interactive
+      ? await run("--file", file, "--file", catalog)
+      : await run("--prompt", "杭州水边随拍");
     let result = start.result;
     if (interactive) {
       const { questions } = (await cli("state", start.runId, "--questions")).result.snapshot.state;
@@ -327,64 +302,6 @@ try {
   assert.match(requests[9], /拍摄湖面倒影/);
   assert.match(requests[10], /旅行指南编辑/);
   assert.ok(requests.every((body) => !/PRIVATE-(?:123|456|789)/.test(body)));
-  assert.deepEqual((await manage("show")).preferences, []);
-  const photoRun = async (prompt) => {
-    const start = requests.length;
-    replies.push(
-      {
-        requests: indexed("摄影"),
-      },
-      {
-        purpose: "水边摄影",
-        ...location,
-        request: "guide",
-        needs: intent("摄影"),
-        flexible: "湖边散步",
-        mode: "free",
-        dates: [],
-        fixed: [],
-        limits: [],
-        overview: "杭州时令",
-        focus: ["西湖摄影", "杭州运河开放"],
-      },
-      { conflict: null, primary: "沿湖走", comparisons: [] },
-      draft,
-      approved,
-      unchanged,
-    );
-    const { outcome } = (await run("main", "--prompt", prompt)).result;
-    assert.equal(outcome.value.data.status, "saved");
-    for (const { path } of outcome.files)
-      assert.doesNotMatch(
-        await readFile(path, "utf8"),
-        /个人偏好|摄影机位 取景限制|explicit|marker|PRIVATE/,
-      );
-    assert.equal(replies.length, 0);
-    assert.equal(requests.length - start, 6);
-    return requests.slice(start);
-  };
-  await photoRun("以后摄影都优先讲机位。去杭州。订单号 PRIVATE");
-  const learned = (await manage("show")).preferences;
-  assert.deepEqual(
-    learned.map(({ key, basis }) => [key, basis]),
-    [["framing", "explicit"]],
-  );
-  assert.equal((await run("sample")).result.outcome.files.length, 2);
-  assert.deepEqual((await manage("show")).preferences, learned);
-  const used = await photoRun("杭州湖边摄影");
-  assert.deepEqual(
-    used.map((s) => s.includes("摄影机位 取景限制")),
-    [false, false, true, true, false, false],
-  );
-  assert.ok(used.every((s) => !/explicit|用户画像|marker|PRIVATE/.test(s)));
-  const skipped = await photoRun("/private 杭州湖边摄影。以后喝茶优先安静。");
-  assert.ok(skipped.every((s) => !s.includes("摄影机位 取景限制")));
-  assert.deepEqual((await manage("show")).preferences, learned);
-  assert.equal((await manage("replace framing quiet")).preferences[0].key, "quiet");
-  assert.deepEqual((await manage("forget quiet")).preferences, []);
-  assert.equal((await manage("disable")).enabled, false);
-  assert.deepEqual(await manage("clear"), { enabled: false, preferences: [] });
-  assert.equal(requests.length, 44);
   replies.push(
     {
       requests: indexed("青湾步道和老街只做比较", "compare"),
@@ -448,13 +365,12 @@ try {
     ],
     issues: [],
   });
-  const compared = (await run("main", "--prompt", "酒店已经订好了。青湾步道和老街只做比较")).result
-    .outcome;
+  const compared = (await run("--prompt", "酒店已经订好了。青湾步道和老街只做比较")).result.outcome;
   assert.equal(compared.value.data.status, "saved");
   assert.equal(compared.files.length, 1);
   assert.match(await readFile(compared.files[0].path, "utf8"), /老街.*步道/s);
   assert.doesNotMatch(await readFile(compared.files[0].path, "utf8"), /酒店|needs|evidence/);
-  assert.equal(requests.length, 49);
+  assert.equal(requests.length, 31);
   for (const pass of [true, false]) {
     const start = requests.length;
     const reject = { checks: [], issues: ["缺少明确的倒影体验，内部检查"] };
@@ -482,7 +398,7 @@ try {
       pass ? approved : reject,
       ...(pass ? [unchanged] : []),
     );
-    const { outcome } = (await run("main", "--prompt", "杭州水边拍倒影，不用再问")).result;
+    const { outcome } = (await run("--prompt", "杭州水边拍倒影，不用再问")).result;
     assert.equal(outcome.value.data.status, pass ? "saved" : "needs_revision");
     assert.equal(outcome.files.length, pass ? 2 : 0);
     assert.equal(requests.length - start, pass ? 8 : 7);
@@ -495,7 +411,7 @@ try {
         /内部检查|不用再问|evidence|expectation/,
       );
   }
-  assert.equal(requests.length, 64);
+  assert.equal(requests.length, 46);
   // The planner can refine one choice without replacing the other. A reviewer
   // cannot accept the old draft by omitting the second assignment from its report.
   const open = [
@@ -579,7 +495,7 @@ try {
     },
     unchanged,
   );
-  const multiple = await run("main", "--prompt", "杭州水边摄影和晚餐");
+  const multiple = await run("--prompt", "杭州水边摄影和晚餐");
   const pending = (await cli("state", multiple.runId)).result.snapshot.state.questions;
   assert.equal(pending.length, 1);
   assert.match(pending[0].question.context, /1A · 拍倒影/);
@@ -591,14 +507,14 @@ try {
     await readFile(result.files.find((f) => f.path.endsWith(".json")).path, "utf8"),
   );
   assert.deepEqual(guide.groups[0].selected, ["walk", "eat"]);
-  assert.match(requests[68], /meal.*仍需保留/);
-  assert.match(requests[71], /首选重复或跨组/);
-  assert.doesNotMatch(requests[72], /broken/);
-  assert.doesNotMatch(requests[73], /broken/);
-  assert.match(requests[73], /meal.*需要逐项复核|需求与复核条目数量不符/);
+  assert.match(requests[50], /meal.*仍需保留/);
+  assert.match(requests[53], /首选重复或跨组/);
+  assert.doesNotMatch(requests[54], /broken/);
+  assert.doesNotMatch(requests[55], /broken/);
+  assert.match(requests[55], /meal.*需要逐项复核|需求与复核条目数量不符/);
   assert.doesNotMatch(JSON.stringify(guide), /1A 和 2B|expectation|requests|reviewer|origin/);
   assert.equal(replies.length, 0);
-  assert.equal(requests.length, 76);
+  assert.equal(requests.length, 58);
 
   // Only the outstanding choice is asked again. Withdrawing it leaves the other one intact.
   replies.push(
@@ -633,7 +549,7 @@ try {
     },
     unchanged,
   );
-  const partial = await run("main", "--prompt", "杭州水边摄影和晚餐");
+  const partial = await run("--prompt", "杭州水边摄影和晚餐");
   const questions = async () => (await cli("state", partial.runId)).result.snapshot.state.questions;
   await cli("answer", (await questions())[0].questionId, "--text", "先选1A");
   await cli("wait", partial.runId);
@@ -649,7 +565,7 @@ try {
   for (const { path } of limited.files)
     assert.doesNotMatch(await readFile(path, "utf8"), /家常菜|晚餐我自理/);
   assert.equal(replies.length, 0);
-  assert.equal(requests.length, 86);
+  assert.equal(requests.length, 68);
   // Two visits can share an activity without sharing a date or a time slot.
   const weekend = structuredClone(draft);
   const condition = "开放范围确认后再去栈桥";
@@ -736,19 +652,13 @@ try {
     },
     unchanged,
   );
-  const verifyPublication = await onlineCheck(run, cli, server.address().port);
   const undated = (
-    await run(
-      "main",
-      "--prompt",
-      "两天水边摄影，仅步行，日期未定，每天最多45分钟，按天列出，不用再问。",
-    )
+    await run("--prompt", "两天水边摄影，仅步行，日期未定，每天最多45分钟，按天列出，不用再问。")
   ).result.outcome;
   assert.equal(undated.value.data.status, "saved", JSON.stringify(undated.value));
   const days = JSON.parse(
     await readFile(undated.files.find((file) => file.path.endsWith(".json")).path, "utf8"),
   );
-  await verifyPublication(undated, limited);
   assert.equal(days.mode, "day");
   assert.equal(days.groups.length, 2);
   assert.ok(days.groups.every((g) => !g.date));
@@ -759,7 +669,7 @@ try {
   );
   assert.equal(days.activities.length, 1);
   assert.equal(replies.length, 0);
-  assert.equal(requests.length, 93);
+  assert.equal(requests.length, 75);
   // The same place on two days does not make a reservation transferable.
   const evidence = "第二天已约湖边摄影课，上午9点入场";
   const requestsForTrip = [...indexed("两天水边摄影"), ...indexed(evidence, "class")];
@@ -820,10 +730,9 @@ try {
     },
     unchanged,
   );
-  const corrected = (await run("main", "--prompt", "两天水边摄影，仅步行，" + evidence)).result
-    .outcome;
+  const corrected = (await run("--prompt", "两天水边摄影，仅步行，" + evidence)).result.outcome;
   assert.equal(corrected.value.data.status, "saved", JSON.stringify(corrected.value));
-  assert.match(requests[95], /第几天/);
+  assert.match(requests[77], /第几天/);
   const retained = JSON.parse(
     await readFile(corrected.files.find((f) => f.path.endsWith(".json")).path, "utf8"),
   );
@@ -833,23 +742,9 @@ try {
   assert.equal(retained.arrangements[1].entryTime, "09:00");
   assert.equal(retained.arrangements[1].booking.basis, "user");
   assert.equal(replies.length, 0);
-  assert.equal(requests.length, 100);
-  await discovery({
-    run,
-    cli,
-    replies,
-    requests,
-    draft,
-    approved,
-    unchanged,
-    manage,
-    port: server.address().port,
-  });
-  console.log(
-    "Verified three sample Runs, nineteen main Runs, preference controls and " +
-      requests.length +
-      " scripted replies.",
-  );
+  assert.equal(requests.length, 82);
+  await discovery({ run, cli, replies, requests, draft, approved, unchanged });
+  console.log(`Verified ${runs} default main Runs and ${requests.length} scripted replies.`);
 } finally {
   server.close();
   await cli("kernel", "stop");

@@ -12,7 +12,6 @@ import {
 import { wikidataPoints } from "./src/wikidata.ts";
 import { matchCity, readGazetteer, type Point } from "./src/gazetteer.ts";
 import { clean, isGazetteer, readRequest } from "./src/research.ts";
-import { learn, planPreferences, targetQueries, type Plan } from "./src/preferences.ts";
 import { checkOffer, review, verdict, words } from "./src/review.ts";
 import { guide, editGuide, type Edition } from "./src/edition.ts";
 import { evidenceIndex, loadResearch } from "./src/research-tools.ts";
@@ -35,17 +34,10 @@ const load = code({
   },
 });
 
-const consider = code({
-  fn(input: { words: string[]; original?: Plan }, context) {
-    return planPreferences(input.words, context, input.original, true);
-  },
-});
-
 type Proposal = z.infer<typeof proposalSchema>;
 type Discovery = {
   trip: Conversation;
   brief?: Brief;
-  plan?: Plan;
   proposal?: Proposal;
   issues: string[];
   done: boolean;
@@ -132,14 +124,12 @@ const advance = code({
   fn({
     trip,
     brief,
-    plan,
     proposal,
     issues,
     answer,
   }: {
     trip: Conversation;
     brief: Brief;
-    plan: Plan;
     proposal?: Proposal;
     issues: string[];
     answer?: string;
@@ -147,25 +137,18 @@ const advance = code({
     if (answer !== undefined && proposal && !issues.length) {
       const turns = trip.turns ?? [];
       const turn = answered(proposal, brief.needs ?? [], clean(answer), turns.length);
-      return { trip: { ...trip, turns: [...turns, turn] }, brief, plan, issues, done: false };
+      return { trip: { ...trip, turns: [...turns, turn] }, brief, issues, done: false };
     }
-    return { trip, brief, plan, ...(proposal ? { proposal } : {}), issues, done: true };
+    return { trip, brief, ...(proposal ? { proposal } : {}), issues, done: true };
   },
 });
 
 // Query hints preserve business priorities. A planning Agent chooses which to send.
 const planningInput = code({
-  async fn({ brief, trip, plan: original, issues }: Discovery, context) {
+  async fn({ brief, issues }: Discovery, context) {
     if (!brief || issues.length) return { issues };
-    const preferences = await planPreferences(words(trip), context, original);
-    const { topics } = preferences;
-    const priority = priorities(brief);
-    const queries = [...brief.focus, ...(brief.experience ?? [])];
-    const targeted = targetQueries(queries, topics).filter((q, i) => q !== queries[i]);
     return {
-      priority,
-      targeted,
-      preferences,
+      priority: priorities(brief),
       issues,
       research: await evidenceIndex(context, undefined, {
         conditional: !!brief.conditional?.length,
@@ -185,8 +168,7 @@ const edit = code({
   },
 });
 
-type Delivery = EditorialReview & { words: string[]; plan: Plan };
-async function locate(input: Delivery & { maps: string[] }, context: CodeContext) {
+async function locate(input: EditorialReview & { maps: string[] }, context: CodeContext) {
   const { maps, ...review } = input;
   const { draft, brief, research } = review;
   if ("decision" in draft || !draft.places.length || checkDocument(review).length)
@@ -223,7 +205,7 @@ async function locate(input: Delivery & { maps: string[] }, context: CodeContext
 }
 
 const save = code({
-  async fn(data: Omit<Delivery, "research"> & { maps: string[]; original: boolean }, context) {
+  async fn(data: Omit<EditorialReview, "research"> & { maps: string[]; original: boolean }, context) {
     const input = await locate(
       { ...data, research: await loadResearch(context, data.draft) },
       context,
@@ -236,16 +218,6 @@ const save = code({
         ...result,
         summary: result.summary + " 部分地名表内容不可用，请检查文件或重复地点。",
       };
-    }
-    if (
-      result.data.status === "saved" &&
-      !("decision" in input.draft && input.draft.decision === "conditional")
-    ) {
-      try {
-        await learn(input.words, input.plan, context);
-      } catch {
-        return { ...result, summary: result.summary + " 本次未能更新本地偏好。" };
-      }
     }
     return result;
   },
@@ -263,14 +235,8 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
     "explore",
     (flow) =>
       flow
-        .step("consider", consider, {
-          input: (state) => ({
-            words: words(state.trip),
-            ...(state.plan ? { original: state.plan } : {}),
-          }),
-        })
         .step("interpret", scope, {
-          input: (_, { loop: { input } }) =>
+          input: (input) =>
             JSON.stringify({
               trip: input.trip,
               previous: input.brief,
@@ -286,7 +252,13 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
         })
         .step("correctIntent", scope, {
           input: ({ brief, issues }, { loop: { input } }) =>
-            JSON.stringify({ trip: input.trip, previous: input.brief, invalid: brief, issues }),
+            JSON.stringify({
+              trip: input.trip,
+              previous: input.brief,
+              priorChoices: priorChoices(input.trip),
+              invalid: brief,
+              issues,
+            }),
         })
         .step("checkCorrection", confirm, {
           input: (brief, { loop }) => ({ brief, state: loop.input }),
@@ -296,14 +268,7 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
           },
         })
         .step("propose", propose, {
-          input: ({ brief, trip, research }, { steps }) =>
-            JSON.stringify({
-              brief,
-              trip,
-              research,
-              topics: steps.consider!.topics,
-              tips: steps.consider!.tips,
-            }),
+          input: ({ brief, trip, research }) => JSON.stringify({ brief, trip, research }),
           route: {
             select: (proposal, { steps }) => {
               const { brief, trip } = steps.checkCorrection ?? steps.checkIntent!;
@@ -359,7 +324,6 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
               trip: checked.trip,
               brief: steps.preflight?.brief ?? checked.brief,
               issues: steps.checkOffer ?? checked.issues,
-              plan: steps.consider!,
               ...(steps.preflight ? { proposal: steps.preflight.proposal } : {}),
               ...(steps.decide ? { answer: steps.decide.value } : {}),
             };
@@ -388,16 +352,12 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
   .map("planning", (current, { steps }) => ({
     ...current,
     priority: steps.hints!.priority!,
-    targeted: steps.hints!.targeted!,
     research: steps.hints!.research!,
-    topics: steps.hints!.preferences!.topics,
-    tips: steps.hints!.preferences!.tips,
   }))
   .step("plan", plan, { input: (input) => JSON.stringify(input) })
   .step("review", review, {
     input: ({ draft }, { steps }) => ({
       ...steps.current!,
-      topics: steps.planning!.topics,
       draft,
       author: "plan",
     }),
@@ -413,7 +373,6 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
   .step("checkDraft", review, {
     input: ({ draft }, { steps }) => ({
       ...steps.current!,
-      topics: steps.planning!.topics,
       draft,
       author: "correctDraft",
     }),
@@ -457,7 +416,6 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
   .step("reviewRepair", review, {
     input: ({ draft }, { steps }) => ({
       ...steps.current!,
-      topics: steps.planning!.topics,
       draft,
       author: "repair",
     }),
@@ -528,7 +486,6 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
   .step("checkEdition", review, {
     input: ({ draft }, { steps }) => ({
       ...steps.current!,
-      topics: steps.planning!.topics,
       draft,
       approved: steps.approved!,
       author: steps.reviewRepair ? "repair" : steps.checkDraft ? "correctDraft" : "plan",
@@ -564,9 +521,7 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
           (steps.reviewRepair ?? steps.checkDraft ?? steps.review!).draft),
       notes: steps.current!.trip.notes,
       words: words(steps.current!.trip),
-      topics: steps.planning!.topics,
       maps: input.files?.filter(isGazetteer) ?? [],
-      plan: steps.hints!.preferences!,
     }),
     route: "[END_WORKFLOW]",
   })

@@ -1,18 +1,20 @@
 # Trip discovery and feasibility review
 
-See [the fresh online comparisons](evaluation/LIVE.md) for six rounds against the pre-PR original `fea06ad`, the evidence audit and reader checks. [The earlier offline comparison](evaluation/RESULTS.md) used `5ce1b22` and a different procedure. The observations below describe earlier revisions.
+This record covers earlier builds with four entries. The current build has a single default entry, `main`. For current checks, follow the [development instructions](DEVELOPMENT.md#build-with-local-archives).
+
+See [the fresh online comparisons](evaluation/LIVE.md) for six rounds against the pre-PR original `fea06ad`, the evidence audit and reader checks. [The earlier offline comparison](evaluation/RESULTS.md) used `5ce1b22` and a different procedure.
 
 Local observations on December 30, 2026. The comparison found useful improvements and several failures. It does not establish a win rate or the accuracy of real travel information.
 
-## Repeatable checks
+## Checks on the earlier builds
 
-The starting revision was `fea06ad`. The checks for that revision used Node 26.13.0, Bun 1.4.4 and the Intloom 0.9.0 archives built at the revision pinned in the [CI workflow](.github/workflows/check.yml).
+The starting revision was `fea06ad`. The checks used Node 26.13.0, Bun 1.4.4 and the Intloom 0.9.0 archives built at the revision pinned in the [CI workflow](https://github.com/ole3021/trip-guide/blob/5ce1b22/.github/workflows/check.yml).
 
-- `bun run check` covers type checking, 227 Node tests, Loom inspection and compilation, the four entries, actual Kernel tool rounds with fixtures, and an isolated browser reader. The same 227 unit tests passed under Bun. The publication test inspects the credentials option passed to fetch because Bun's Request constructor reports a different value.
-- The CLI exercised 19 main Runs, three samples, preference management and 154 scripted replies. The diagnostics harness exercised 18 scenarios. These include a retry of an invalid edit, withholding a second invalid edit and a reviewer rejecting changed meaning. The CI packing procedure repeated both suites from a fresh npm install outside the working tree.
-- [Discovery](test/discovery.mjs) covers rejection, changing transport, a fourth-turn opt-out, restart, stopping, an unresolved sixth answer, a return conflict and a premature guide blocked before conditional delivery. [Brief tests](test/brief.test.ts) also check changes to dated and numbered trips, spending, reservations and option codes.
-- [Research](test/research-tools.test.ts) covers the shared exploration and Run limits, failure accounting, region switches, restored pages and independent reads. [Tool tests](test/tools.mjs) check that a transport claim needs source reads by its author and each reviewer, including after editing.
-- [Route tests](test/route.test.ts) distinguish 250 minutes on site from 490–550 minutes including the trip home. Only the former fits a 300-minute limit. Tests include the last departure across area groups, earlier returns, time windows, walking, reductions and substitutions. [Experience tests](test/experience.test.ts) require reader-visible actions, protect camera settings and check what remains private.
+- `bun run check` covered type checking, 227 Node tests, Loom inspection and compilation, the four entries, actual Kernel tool rounds with fixtures, and an isolated browser reader. The same 227 unit tests passed under Bun. The publication test inspected the credentials option passed to fetch because Bun's Request constructor reports a different value.
+- The CLI exercised 19 main Runs, three samples, preference management and 154 scripted replies. The diagnostics harness exercised 18 scenarios. These included a retry of an invalid edit, withholding a second invalid edit and a reviewer rejecting changed meaning. The CI packing procedure repeated both suites from a fresh npm install outside the working tree.
+- [Discovery](https://github.com/ole3021/trip-guide/blob/5ce1b22/test/discovery.mjs) covered rejection, changing transport, a fourth-turn opt-out, restart, stopping, an unresolved sixth answer, a return conflict and a premature guide blocked before conditional delivery. [Brief tests](https://github.com/ole3021/trip-guide/blob/5ce1b22/test/brief.test.ts) also checked changes to dated and numbered trips, spending, reservations and option codes.
+- [Research](https://github.com/ole3021/trip-guide/blob/5ce1b22/test/research-tools.test.ts) covered the shared exploration and Run limits, failure accounting, region switches, restored pages and independent reads. [Tool tests](https://github.com/ole3021/trip-guide/blob/5ce1b22/test/tools.mjs) checked that a transport claim needed source reads by its author and each reviewer, including after editing.
+- [Route tests](https://github.com/ole3021/trip-guide/blob/5ce1b22/test/route.test.ts) distinguished 250 minutes on site from 490–550 minutes including the trip home. Only the former fits a 300-minute limit. Tests included the last departure across area groups, earlier returns, time windows, walking, reductions and substitutions. [Experience tests](https://github.com/ole3021/trip-guide/blob/5ce1b22/test/experience.test.ts) required reader-visible actions, protected camera settings and checked what remains private.
 - In a sibling checkout of Trip Guide H5 at `5923a6d`, `bun run test:integration` ran the guide checks against a local Worker. Automatic publication, restart, update, readback and removal passed. No travel guide was published to a public service.
 
 ### Reader check

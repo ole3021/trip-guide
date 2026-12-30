@@ -5,7 +5,7 @@ import { choiceSchema, type EditorialReview, type Need } from "../src/contract.t
 import { checkNeeds, priorities, question } from "../src/decisions.ts";
 import { checkCommitments, checkDocument, checkGuide } from "../src/validate.ts";
 import { assemble } from "../src/deliver.ts";
-import { suzhou } from "../src/suzhou.ts";
+import { suzhou } from "./fixtures/suzhou.ts";
 
 function need(id: string, quote: string, task: Need["task"] = "experience"): Need {
   const decision =

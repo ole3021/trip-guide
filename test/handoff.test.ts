@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { assemble, renderGuide } from "../src/deliver.ts";
 import { guideSchema } from "../src/contract.ts";
-import { suzhou } from "../src/suzhou.ts";
+import { historicalGuide, suzhou } from "./fixtures/suzhou.ts";
 import { checkGuide } from "../src/validate.ts";
 
 test("a reader accepts the exported contract, not unpublished evidence or incidental fields", () => {
-  const guide = assemble(suzhou, true);
+  const guide = historicalGuide(suzhou);
   assert.deepEqual(guideSchema.parse(guide), guide);
   assert.equal(guideSchema.safeParse({ ...guide, progress: [] }).success, false);
   assert.equal(guideSchema.safeParse({ ...guide, sources: suzhou.research.pages }).success, false);
@@ -26,12 +26,12 @@ test("a reader accepts the exported contract, not unpublished evidence or incide
   assert.equal(guide.places[2]!.point!.preferredSystem, "GCJ02");
   assert.equal(
     renderGuide(guide),
-    readFileSync(new URL("../examples/suzhou.md", import.meta.url), "utf8"),
+    readFileSync(new URL("./fixtures/suzhou.md", import.meta.url), "utf8"),
   );
 });
 
 test("the Suzhou cards and explanatory questions come straight from the delivered guide", () => {
-  const guide = guideSchema.parse(assemble(suzhou, true));
+  const guide = guideSchema.parse(historicalGuide(suzhou));
   assert.equal(guide.title, "苏州三日");
   assert.deepEqual(
     guide.groups.map((g) => g.title),
@@ -52,7 +52,7 @@ test("the Suzhou cards and explanatory questions come straight from the delivere
 });
 
 test("the unverified boat stays in the pool while the exhibition has its own entry rule", () => {
-  const guide = guideSchema.parse(assemble(suzhou, true));
+  const guide = guideSchema.parse(historicalGuide(suzhou));
   const boat = guide.arrangements.find((a) => a.id === "night")!;
   assert.match(boat.pending!, /当晚是否开航/);
   assert.ok(!boat.suggested && !boat.session && !boat.announcement);
@@ -89,7 +89,7 @@ test("an unordered day can keep a booking without inventing a schedule", () => {
   sat.unordered = true;
   for (const row of copy.draft.arrangements) if (sat.pool.includes(row.id)) delete row.suggested;
   assert.deepEqual(checkGuide(copy), []);
-  const text = renderGuide(assemble(copy, true))
+  const text = renderGuide(historicalGuide(copy))
     .split("## 2026-06-06")[1]!
     .split("## 2026-06-07")[0]!;
   assert.match(text, /自由挑选/);
@@ -142,7 +142,7 @@ test("a second excerpt of the same dated announcement can carry the price", () =
 });
 
 test("public web sources with internationalized domains work in a standalone reader", () => {
-  const guide = assemble(suzhou, true);
+  const guide = historicalGuide(suzhou);
   for (const host of ["博物馆.中国", "xn--fiqs8s.example.xn--fiqs8s"]) {
     guide.sources[0]!.url = "https://" + host + "/visit";
     assert.deepEqual(guideSchema.parse(guide), guide);
@@ -154,7 +154,7 @@ test("public web sources with internationalized domains work in a standalone rea
 });
 
 test("an entirely unverified pool asks for missing conditions without forcing a selection", () => {
-  const guide = assemble(suzhou, true);
+  const guide = historicalGuide(suzhou);
   for (const group of guide.groups) group.selected = [];
   for (const item of guide.arrangements) {
     item.pending = "能否满足步行限制尚未核实";

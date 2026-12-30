@@ -325,7 +325,6 @@ export type Review = {
   points?: Record<string, Point>;
   words?: string[];
   notes?: string[];
-  topics?: string[];
 };
 
 // The reader receives references and display facts, never research text or the user's evidence.

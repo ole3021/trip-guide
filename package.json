@@ -1,12 +1,14 @@
 {
   "name": "@ole3021/trip-guide",
   "version": "0.1.0",
-  "private": true,
+  "license": "MIT",
+  "files": ["dist"],
   "type": "module",
   "description": "Turn travel ideas and existing plans into a local guide with alternatives and source notes.",
   "scripts": {
     "test": "node --test test/*.test.ts",
     "build": "intloom loom build",
+    "prepublishOnly": "node -e \"throw Error('Publish the verified Loom archive built from ./dist')\"",
     "test:kernel": "node test/kernel.mjs && node test/tools.mjs",
     "check": "tsc && node --test test/*.test.ts && intloom loom inspect . && intloom loom build . && bun run test:kernel && bun run handoff",
     "handoff": "node scripts/handoff.ts && bun build src/guide.ts --target browser --minify --outfile .local/handoff/reader.mjs && node test/consumer.mjs"

@@ -4,7 +4,7 @@ Trip Guide uses the Intloom 0.9.0 web API. Use macOS or Linux and Node.js 26.4 o
 
 ## Build with local archives
 
-[CI · Quick Checks](.github/workflows/check.yml) runs for each pull request. You can also start it manually. The **Verify package and Loom entries** job runs `bun run check` and tests the packed Loom in a separate consumer directory.
+[CI · Verify Loom](.github/workflows/verify.yml) runs **Merge checks** on pull requests to `main`. The same checks can run manually or as part of a release.
 
 Run the following in Bash from this repository. This keeps the toolchain pinned while 0.9.0 is awaiting release. If you already have the four framework archives from that revision, set `archives` to their directory and skip the framework build.
 
@@ -20,28 +20,44 @@ git clone https://github.com/ole3021/intloom.git "$scratch/intloom"
 )
 npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund "$archives"/intloom-{cli,compiler,kernel,loom-sdk}-0.9.0.tgz
 bun run check
-./node_modules/.bin/intloom run ./dist --entry sample --work-dir .
 ```
 
-The check runs TypeScript, unit tests, Loom inspection and compilation, a CLI test and the static reader export. It uses temporary Kernel data and a loopback server for scripted model replies. It exercises all four entries, opt-in, topic isolation and per-trip skipping, a restart while awaiting an answer, revised choices, recovery from invalid drafts and refusing to deliver a fabricated booking. Every guide returned by the CLI is parsed from disk and rendered again. Its version must match the receipt and its Markdown must match the delivered file. A separate test in `test/tools.mjs` uses the installed Kernel's diagnostics server, an in-process model fixture and a WebProvider fixture to exercise actual tool rounds and read back delivered files. The tests use no live model or web credentials.
+The check runs TypeScript, unit tests, Loom inspection and compilation, a CLI test and the static reader export. It uses temporary Kernel data and a loopback server for scripted model replies. The CLI tests run the default `main` workflow. They cover restarting while awaiting an answer, revising choices, recovering from invalid drafts and refusing to deliver a fabricated booking. Every guide returned by the CLI is parsed from disk and rendered again. Its version must match the receipt and its Markdown must match the delivered file. A separate test in `test/tools.mjs` uses the installed Kernel's diagnostics server, an in-process model fixture and a WebProvider fixture to exercise actual tool rounds and read back delivered files. The tests use no live model or web credentials.
 
-See the [second review and verification record](VERIFICATION.md) for the separate model comparison, browser checks, limitations and failures.
+To plan a trip yourself, configure a default model and run the built Loom. This command can incur provider charges.
 
-## Current intent and optional learning
+```sh
+./node_modules/.bin/intloom run ./dist --work-dir . --prompt '苏州三天，想拍街景、听评弹，下午走慢一点。'
+```
 
-`src/preferences.ts` owns a closed vocabulary and versioned Loom Store record. The `preferences` Code entry accepts standard prompt commands. The standalone Store follows the local build identity, independently of the working directory. The offline `sample` bypasses this path. Unknown versions and malformed values disable use. Keep management actions sequential with planning. Storage offers no compare-and-swap guarantee for simultaneous writes.
+The [historical verification record](VERIFICATION.md) covers earlier model comparisons, browser checks, limitations and failures.
 
-Planning follows these boundaries.
+## Verify and publish the npm package
 
-1. The intent Agent receives the current trip with notes. Only the cleaned prompt and direct answers to Workflow questions are eligible for learning. Ignore model tool conversations, attachments, example language and ambiguous third-person contexts. A profile command is never inferred from a model reply.
-2. A Code Step selects at most one public hint for each matching context. Explicit hints outrank repeated choices. A one-time opt-out or an identifiable proxy request skips Store access. Current needs suppress irrelevant hints. During exploration, suppress withdrawn suggestions without writing to the Store. Apply standing withdrawals after exploration. A later `/private` reply blocks learning and automatic publication for the Run. It cannot undo prior provider requests.
-3. Supply a public topic and a short, context-specific editorial suggestion to recommendation and writing Steps. A menu preference, for example, calls for explaining the unit of sale. Only matching public catalog terms can extend a focus query. Writing suggestions and pacing hints stay out of that extension. Keep state, dates, markers and learning history out of model inputs and web queries. The topic can affect both the options and the evidence sought. Preference matching runs locally.
-4. `src/editorial.ts` and `src/validate.ts` report concrete issues to the existing repair loop, including unsupported services, omitted live listening, unrelated tea advice, selected label mismatches and canceled reservations. Service questions also need a reason in the current request. A price query alone provides no evidence for bargain advice. Quoted text stays unchanged. Numeric checks can recognize matching English AM/PM times and day-first dates with full English month names in Chinese claims. Treat the patterns as limited checks, especially beyond Chinese. Meaning, factual entailment, attribution and the value of individual suggestions still need editorial judgment.
-5. Ordinary observations commit after delivery, except for conditional advice. The same Run cannot reinforce a choice on replay. A changed Store revision invalidates a pending update. Save failures leave delivered guides intact. One voluntary choice remains inactive, a second separate Run activates it, and each reinforcement restarts the 90-day horizon. Explicit preferences persist until edited or forgotten. Management output is recorded in local Run history.
+After `bun run check`, reproduce the CI package check with the same framework archives.
 
-The local tests exercise these rules separately from the scripted Kernel test. They do not measure open-ended language understanding or verify a live venue.
+```sh
+node scripts/verify-package.ts pack .local/verified "$archives"
+```
+
+This packs `dist/`, checks the [MIT License](LICENSE) and the build manifest, and runs the installed package in a clean directory. The only entry is `main`. The CLI tests omit `--entry`. The root `prepublishOnly` script blocks accidental publication from the source directory.
+
+[`Release · Publish Loom to npm`](.github/workflows/publish.yml) runs on pushes to `main` and by manual dispatch. Publishing requires the `main` branch and the GitHub repository variable `NPM_PUBLISH_ENABLED=true`. Leave it unset to run verification with publishing disabled.
+
+### First release
+
+1. Wait for the public npm release of `intloom`, `@intloom/cli`, `@intloom/loom-sdk`, `@intloom/kernel` and `@intloom/compiler` at `0.9.0`. The local framework archives support development while these versions are pending.
+2. After the first release is authorized, have a maintainer initialize `@ole3021/trip-guide` with a placeholder under a separate tag such as `bootstrap`. Reserve `latest` for the first release.
+3. Restrict the GitHub environment `npm` to `main`. Configure the package's [npm trusted publisher](https://docs.npmjs.com/trusted-publishers/) for GitHub Actions, repository `ole3021/trip-guide`, workflow filename `publish.yml` and environment `npm`. Allow direct `npm publish`. Only the upload job needs OIDC credentials. No long-lived npm token is required.
+4. Enable publishing and dispatch the release workflow on `main`. Complete the first successful publish within two days of creating the trust configuration, or it expires.
+
+For subsequent releases, change `version` in `package.json` in the release pull request. With publishing enabled, merging to `main` triggers release. An existing version is never uploaded again. Before uploading a new version, the workflow checks that the tested archive installs with dependencies from the public registry. It publishes that same archive with public access and verifies the exact version using a fresh installation from npm.
+
+If npm accepted the upload but verification failed, rerun the failed **Verify npm installation** job in the original workflow run. It checks the exact version and `latest` against the tested archive's SHA-512 integrity before installing by name. A new workflow run skips a version already on npm.
 
 ## From request to delivery
+
+`loom.yaml` declares `entry: ./main.ts`. Intloom assigns the single entry the ID `main` and selects it by default. The workflow uses the current request, notes and replies to establish the traveler's preferences for this trip.
 
 The original request index gives each independent assignment an ID. The scope Agent carries it through `brief.needs`, including withdrawn requests. Each item has an actor, source turn, continuous excerpt, task, expectation and decision. The decision can be `constraint`, `preference`, `confirmed`, `delegated`, `unresolved`, `excluded` or `background`. A consequential unresolved choice needs a question. A request for advice about preparation can be fulfilled without a scheduled visit. Background reservations can constrain a route without becoming an activity.
 
@@ -87,9 +103,11 @@ For a conditional route, use anchors at event starts. The reader gets budgets be
 
 A candidate gets one structural correction and one revision after independent review. Each revision must pass fresh checks. Every arrangement or answer option must serve an active need. A missing or contradictory brief flagged by the reviewer stops delivery for clarification. No repair can change the confirmed brief. If the editor changes protected details or uses invalid IDs, it gets one more attempt from the original approved draft. If the replacement also fails to merge, both patches are discarded. Delivery uses the separately retained approved version and says so in the summary. A changed Guide edition undergoes both deterministic validation and a new independent review against the approved wording. An unchanged edition skips that last model call. Remaining failures return `needs_revision` with no guide. Delivery checks the final document again and validates the H5 v3 projection before writing.
 
+`src/editorial.ts` and `src/validate.ts` check for unsupported services, omitted live listening, unrelated tea advice, label mismatches and canceled reservations. Advice should address the current request. Asking about a price alone gives no reason to recommend bargains. Numeric checks can recognize matching English AM/PM times and day-first dates with full English month names in Chinese claims. Meaning, factual support, attribution and the value of individual suggestions still require editorial judgment.
+
 ## Answer or guide
 
-The intent Agent records whether the user wants a guide, a comparison or an answer to a specific question. A full guide requires a feasible default choice. A comparison, an answer, conditional advice or an explanation of infeasibility uses the internal decision schema, emits a single `guide.md` and returns `saved` with a digest of that file. There is no empty or placeholder reader package. Consumers should inspect the delivered items before looking for `guide.json`. Both paths check public content and evidence before writing. A conditional answer must disclose its gaps. Failed validation or review returns `needs_revision` without a deliverable.
+The intent Agent records whether the user wants a guide, a comparison or an answer to a specific question. The workflow saves results under `trip-guide-<run-id>/` in the working directory. A full guide requires a feasible default choice and includes `guide.md` and `guide.json` for a compatible local reader. A comparison, an answer, conditional advice or an explanation of infeasibility uses the internal decision schema, emits a single `guide.md` and returns `saved` with a digest of that file. There is no empty or placeholder reader package. Consumers should inspect the delivered items before looking for `guide.json`. Both paths check public content and evidence before writing. A conditional answer must disclose its gaps. Failed validation or review returns `needs_revision` without a deliverable.
 
 ### Timing an answer
 
@@ -105,37 +123,9 @@ A proved violation of a mode limit remains decisive even when another part of th
 
 [Decision timing](src/decision-timing.ts) supplies one rendering for the reader and for independent review. The validation tool exposes only numeric bounds, shortfall, position and status in `timelines`. `impossible` describes the inputs to that chain. A calculated departure threshold does not establish a published service. The reviewer checks the claimed endpoint, assignment of categories, inclusion of necessary steps, assumptions, relevance of evidence and actual fallback. The numeric checks cannot prove that a label describes a real service, associate every number with the correct action, or verify arbitrary natural-language arithmetic. Neither the private timing structure nor the research checklist enters the v3 reader.
 
-## Online publication
-
-The `online` entry manages a trusted service origin in the local Loom Store. A configured service applies only to Runs started after enablement. The entry description, enablement result and successful publication receipt state the visibility of a shared link. The offline sample, text-only answers, rejected drafts and Runs whose prompt or any answer contains `/private` bypass automatic publishing.
-
-After local delivery, `src/publication.ts` re-reads the saved file, validates the public projection and compares the digest against the exact version delivered by this Run. The private brief, notes, source excerpts, preferences and answers never enter the request envelope. The shared `src/publication-check.ts` preflight checks field sizes, normalized identity and contact patterns and decoded URLs. Suspicious content blocks the upload rather than changing a fact in the itinerary. These checks do not reliably identify unlabeled names or all private information. Inputs over 2 MiB and encoded requests over 512 KiB are rejected.
-
-The client uses the following operations on the configured origin. Only loopback tests may use plain HTTP at `127.0.0.1`. Requests omit cookies and reject redirects.
-
-| Method and path | Request | Receipt |
-| --- | --- | --- |
-| `POST /api/trips` | `{guide,timeZone?}` with the original JSON key order and a random 256-bit private `Idempotency-Key` | Trip ID, same-origin URL, schema version, creation, update and expiry times, and a management token |
-| `PUT /api/trips/:id` | Same body and a bearer token bound to the original service | Same trip ID and URL, expiration no later than the original |
-| `DELETE /api/trips/:id` | Bearer token | HTTP 204 |
-
-The Loom Store holds a separate record for each original Run. Before POST it stores the secret idempotency key. On acknowledgement it replaces the pending record with the management credential and receipt. A lost response or failed local write can be retried using the same file. A definitive 422 rejection permits a correction. The request deadline is 4.5 seconds per attempt, with at most one immediate retry for network failures, rate limiting or temporary server errors. Longer Retry-After windows require manual retry. A delete replaces credentials with a local deletion marker. The Store is local data, without additional encryption by this Loom. Avoid concurrent management of the same reference because the Store lacks atomic compare-and-swap.
-
-The `main` result keeps `data.status` equal to `saved` on publication failure. When publishing is attempted, inspect `data.publication.status` for `published` or `failed`. The local reference, link and expiry may appear in Run history. Neither the token nor the idempotency key belongs in an outcome, a source file, a command-line argument or a delivered guide. The management entry uses `data.status` for link operations. Its `show RUN_ID` command reads the local receipt without checking the service.
-
-### Verify against H5
-
-The default `bun run check` simulates an unavailable publication endpoint in the real Kernel. Unit tests check retry identity, privacy, deletion, token handling and failed storage. To exercise a running local H5 Worker, start it on a loopback port with an isolated test KV namespace and run the following after building the Loom.
-
-```sh
-TRIP_GUIDE_TEST_ORIGIN=http://127.0.0.1:8787 bun run test:kernel
-```
-
-This test uses a temporary Kernel data directory and scripted model replies. It publishes an undated guide, compares the HTTP payload to the delivered file, checks the reader route, restarts the Kernel, retrieves the receipt, retries, updates with a second delivery and confirms deletion. The test accepts a loopback origin only. It does not measure propagation time between Cloudflare locations.
-
 ## Reader handoff
 
-Run `bun run handoff` to produce the [sample](examples/suzhou.md), its `guide.json`, a structural JSON Schema and a browser module in `.local/handoff/`. The check imports a copy of `reader.mjs` outside the source tree in Node.js. It checks the exported sample, edited selections, pending candidates and broken links. Browser interaction belongs to [Trip Guide H5](https://github.com/ole3021/trip-guide-h5). Keep a trusted copy of the reader with that application. Never execute code supplied inside an uploaded guide.
+Run `bun run handoff` to build `guide.md` and `guide.json` from the [Suzhou test fixture](test/fixtures/suzhou.ts) in `.local/handoff/`. The directory also contains a structural JSON Schema and a browser module. The [expected Markdown](test/fixtures/suzhou.md) records the historical scenario and simulated reservation. The check imports a copy of `reader.mjs` outside the source tree in Node.js. It checks the exported guide, edited selections, pending candidates and broken links. Browser interaction belongs to [Trip Guide H5](https://github.com/ole3021/trip-guide-h5). Keep a trusted copy of the reader with that application. Never execute code supplied inside an uploaded guide.
 
 ```js
 import { guideSchema, choicesFor } from "./reader.mjs";
@@ -194,7 +184,7 @@ Filtering does not edit the guide or selection. `forId` looks up links from the 
 
 ### Offline locations
 
-The `locate` Code Step runs after editorial review. It reads optional UTF-8 files ending in `.places.json` locally, one city per file. Only the matches enter the Step result, so a retry of the save Step reuses the same points. Files stay outside the planning material and preference history. For example, save the following as `suzhou.places.json`.
+After editorial review, the `save` step calls `locate` in `main.ts`. It reads optional UTF-8 files ending in `.places.json` locally, one city per file. Keep these files available until delivery finishes. Their contents stay outside the planning material. For example, save the following as `suzhou.places.json`.
 
 ```json
 {
@@ -232,9 +222,9 @@ Choose `--region other` outside mainland China. Use `--bounds WEST SOUTH EAST NO
 
 A conflicting street number rules out a local match, including aliases. Both lookup paths reject partial names that drop a parenthesized site qualifier. A missing coordinate leaves the written directions intact.
 
-Without any place file, `src/wikidata.ts` accepts only a city and a public landmark attested together in a public page already read by the Run. The draft's optional `reference` supplies the region and a name that also appears in the place's name or directions. This hint is private to planning. No coordinates from the model are accepted. The code submits each distinct public name separately to Wikidata, then fetches claims for the matching item IDs. The lookup has a separate limit of ten names and one batch, with a 15-second deadline. It makes no requests for decisions, unavailable web research or the offline sample.
+Without any place file, `src/wikidata.ts` accepts only a city and a public landmark attested together in a public page already read by the Run. The draft's optional `reference` supplies the region and a name that also appears in the place's name or directions. This hint is private to planning. No coordinates from the model are accepted. The code submits each distinct public name separately to Wikidata, then fetches claims for the matching item IDs. The lookup has a separate limit of ten names and one batch, with a 15-second deadline. It skips lookups for answers and when no supporting web research is available.
 
-A hit needs an exact name, a single best-rank Earth [coordinate](https://www.wikidata.org/wiki/Property:P625) of sufficient precision and a unique match within roughly 40 km of the city reference. These heuristics can miss suburbs, transliterations and aliases. They do not prove identity. The offline sample uses saved [Wikidata](https://www.wikidata.org/wiki/Wikidata:Licensing) and [Wikipedia](https://zh.wikipedia.org/wiki/苏州评弹博物馆) references.
+A hit needs an exact name, a single best-rank Earth [coordinate](https://www.wikidata.org/wiki/Property:P625) of sufficient precision and a unique match within roughly 40 km of the city reference. These heuristics can miss suburbs, transliterations and aliases. They do not prove identity. The Suzhou test fixture uses saved [Wikidata](https://www.wikidata.org/wiki/Wikidata:Licensing) and [Wikipedia](https://zh.wikipedia.org/wiki/苏州评弹博物馆) references.
 
 ### Coordinate selection
 
@@ -242,7 +232,7 @@ The optional `places[].point` holds the matched `landmark`, `precision: "area"`,
 
 - For mainland landmarks with only WGS84, [gcoord](https://github.com/hujiulong/gcoord) supplies a local approximate GCJ02 display pair. It inherits the original source credits and includes `derived: { from: "WGS84", method: "gcoord@1.0.8" }`. It has no independent provider verification.
 - A supplied pair takes precedence. There is no inverse conversion, cross-record merge or coordinate averaging. Bounds and coarse checks reject impossible values, identical pairs, pairs at least 1.5 km apart and mainland pairs over 250 m from the expected conversion. These thresholds screen errors and do not guarantee accuracy.
-- The Loom produces a local data package and can publish it to a configured service. Map rendering and provider authorization remain separate concerns.
+- The Loom produces a local data package. Map rendering and provider authorization remain separate concerns.
 
 ### Facts, time and checks
 
@@ -261,15 +251,15 @@ Only an arrangement can have a dated `announcement`. Its `first` and `last` are 
 
 ### Public research
 
-The Workflow sets the current brief and supplies query hints. Agents choose the search timing and terms, including follow-ups. A run can make no searches. `researchTrip({queries})` accepts one to eight ordered public queries with a lookup category. It applies the existing privacy checks, URL filtering, source ranking, deduplication and page reading through CodeContext. All exploration iterations together have at most four web requests. All stages share 20, charged before dispatch including failures. A stop or unresolved traveler decision blocks new searches. An external fact left open during preflight can still be investigated within the remaining allowance. A batch with at least five requests left reserves three for targeted follow-up. Original reads from Storage cost no web requests.
+The Workflow supplies the current brief and its priorities. Agents choose the search timing and terms, including follow-ups. A run can make no searches. `researchTrip({queries})` accepts one to eight ordered public queries with a lookup category. It applies the existing privacy checks, URL filtering, source ranking, deduplication and page reading through CodeContext. All exploration iterations together have at most four web requests. All stages share 20, charged before dispatch including failures. A stop or unresolved traveler decision blocks new searches. An external fact left open during preflight can still be investigated within the remaining allowance. A batch with at least five requests left reserves three for targeted follow-up. Original reads from Storage cost no web requests.
 
 A blocked page, an empty navigation shell and a failed read all consume requests. The collector prioritizes topics without a usable page before looking for another page on a covered topic. Redirects share the final URL. Finding an experience page again in a rule lookup cannot reclassify it as authority. Extract selection uses short overlapping terms for Chinese queries. Relevance and authority still require checking the original text.
 
 `research-index` in Run Storage tracks source IDs, public URLs, topics, short extracts, provenance, dates, truncation, checks, gaps, diagnostics, remaining budget and per-step reads. The Workflow switches active pages by normalized public region. Rewording an overview leaves them active. Revisiting a region can restore its pages and checks. Budget use and source numbering span the Run. Read receipts are tied to the full step path, loop iteration and execution. A new writer, reviewer, edition or region cannot inherit another step's read. Original bodies remain at `source-{id}`. The index helps choose pages. `readEvidence({ids})` fetches one to four active originals and reports missing IDs. Code rejects missing, retired or mismatched sources. Planning and each independent review must separately read all sources they cite or check. Code loads originals privately for excerpt matching and location checks. Its own reads never count for an Agent. The project adds no Kernel lifecycle or host emulation.
 
-Local research records distinguish a discovery query, a reference lookup and a search for firsthand experience. These labels describe how a page was found. The Agent still needs to check the publisher, subject, effective dates and exceptions. Experience lookups can support background observations. Official rules and announcements require independent evidence. Live availability remains unknown. Original pages, lookup labels, private statements and preference data stay outside the public package.
+Local research records distinguish a discovery query, a reference lookup and a search for firsthand experience. These labels describe how a page was found. The Agent still needs to check the publisher, subject, effective dates and exceptions. Experience lookups can support background observations. Official rules and announcements require independent evidence. Live availability remains unknown. Original pages, lookup labels and private statements stay outside the reader package.
 
-The fixture in `src/suzhou.ts` contains nine activities and nine arrangements. The afternoon street photographs and early morning empty lanes share a place and have distinct advice. The three pools of 2, 5 and 2 choices support 8,150 ordered selections including empty days when each arrangement is selected at most once. The test enumerates these combinations. The scripted Kernel test also exercises one activity reused across arrangements.
+The fixture in `test/fixtures/suzhou.ts` contains nine activities and nine arrangements. The afternoon street photographs and early morning empty lanes share a place and have distinct advice. The three pools of 2, 5 and 2 choices support 8,150 ordered selections including empty days when each arrangement is selected at most once. The test enumerates these combinations. The scripted Kernel test also exercises one activity reused across arrangements.
 
 ### Historical offline comparison against 340b65e
 

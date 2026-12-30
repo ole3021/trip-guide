@@ -8,7 +8,7 @@ export const credential =
 export const privateData =
   /(?:证件号码?|护照号|家庭地址|家庭住址|私人地址|住址|房间号|收件人|预订编号|预约(?:编号|码|号)|订单凭证|身份证号|取票码|付款码|密钥|密码|酒店房号|居住地址|订单ID|验证码|(?<![一二两三四五六七八九十几多每各这那哪0-9])家住|家住(?!宿(?:的|都|地点|条件|位置|安排|费用|方案|价格|选项|[，。、]))|我家在|住在.{0,30}(?:室|号楼|单元)|小区.{0,12}[幢栋室]|\d+栋\d+室|(?:booking|order|confirmation) (?:id|ref|number|#)|home address|password|authorization|bearer |api[_ -]?key|access[_-]?token|sk-[\w-]{8,}|[\w.+-]+@[\w.-]+\.\w+|1[3-9]\d[ -]?\d{4}[ -]?\d{4}|\d{15,}|\+\d[\d -]{8,})/iu;
 
-// Match normalized traveler and messaging labels before sharing or requesting research.
+// Match normalized traveler and messaging labels before planning or requesting research.
 export const privateLabel =
   /姓名|联系人|入住人|预[约订]人|旅客名|乘客名|收件人|我的(?:名字|电话|手机|微信)|我叫|(?:乘客|旅客|微信|邮箱|手机|wechat|passenger|travell?er|guest)(?:号码?|账号| id)?\s*[:=]|(?:护照|身份证|证件|passport)\s*[:=]?\s*[a-z]{0,2}\d{5}|\b(?:passenger|guest|travell?er|my)\s+(?:name|phone|email)|\b(?:contact person|named guest|my name is)\b/iu;
 
@@ -16,7 +16,7 @@ export function safeText(value: string) {
   return (
     !credential.test(value) &&
     !privateData.test(value) &&
-    !/(?:用户画像|(?:历史|以往|长期|个人|过去|跨次|保存的|已存|记录的)(?:旅行|消费|出行)?偏好|偏好(?:记录|历史|学习|档案)|根据.{0,8}(?:过去|以往|之前|多次)|你(?:们)?(?:过去|以往|上次|之前|一向|多次)|stored preferences?|preference history|(?:your|user.s) (?:profile|past|previous|history)|\/private\b)/iu.test(
+    !/(?:用户画像|(?:历史|以往|长期|个人|过去|跨次|保存的|已存|记录的)(?:旅行|消费|出行)?偏好|偏好(?:记录|历史|学习|档案)|根据.{0,8}(?:过去|以往|之前|多次)|你(?:们)?(?:过去|以往|上次|之前|一向|多次)|stored preferences?|preference history|(?:your|user.s) (?:profile|past|previous|history))/iu.test(
       value,
     ) &&
     !/已隐藏私人信息|链接已隐藏/.test(value) &&
