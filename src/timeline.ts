@@ -7,6 +7,8 @@ export type TimelineSegment = {
   minMinutes: number;
   maxMinutes: number | null;
   earliestStart?: number | undefined;
+  // Upper estimate for the opening floor. A deadline stays a separate constraint.
+  lateOpening?: number | undefined;
   latestStart?: number | undefined;
   latestFinish?: number | undefined;
 };
@@ -16,6 +18,9 @@ export type TimelineRow = {
   earliestStart: number;
   earliestFinish: number;
   earliestWaitMinutes: number;
+  // The longest wait pairs early arrival with late opening, and vice versa.
+  minWaitMinutes: number;
+  maxWaitMinutes: number;
   conservativeStart: number | null;
   conservativeFinish: number | null;
   waitMinutes: number | null;
@@ -59,7 +64,8 @@ function cutoffs(segments: readonly TimelineSegment[], optimistic: boolean) {
     next = Math.min(step.latestStart ?? Infinity, finishBy - (duration ?? 0));
     if (!Number.isFinite(next)) continue;
     result[i] = next;
-    if (step.earliestStart !== undefined && next < step.earliestStart) break;
+    const opening = optimistic ? step.earliestStart : (step.lateOpening ?? step.earliestStart);
+    if (opening !== undefined && next < opening) break;
   }
   return result;
 }
@@ -81,6 +87,8 @@ export function timeline(start: number, segments: readonly TimelineSegment[]): T
       throw new RangeError("区段时长上限不能小于下限。");
     for (const bound of [step.earliestStart, step.latestStart, step.latestFinish])
       if (bound !== undefined) minute(bound);
+    if (step.lateOpening !== undefined && minute(step.lateOpening) < (step.earliestStart ?? 0))
+      throw new RangeError("预计开放上限不能早于下限。");
   }
 
   const latest = cutoffs(segments, false);
@@ -92,11 +100,14 @@ export function timeline(start: number, segments: readonly TimelineSegment[]): T
   const rows: TimelineRow[] = [];
   for (const [i, step] of segments.entries()) {
     const floor = step.earliestStart ?? 0;
+    const lateOpening = step.lateOpening ?? floor;
     const low = advanceSegment(early, step.minMinutes, floor);
     const earliestStart = low.start;
     const earliestFinish = minute(low.finish);
     const high: ReturnType<typeof advanceSegment> | null =
-      conservative === null ? null : advanceSegment(conservative, step.maxMinutes ?? 0, floor);
+      conservative === null
+        ? null
+        : advanceSegment(conservative, step.maxMinutes ?? 0, lateOpening);
     const conservativeStart: number | null = high?.start ?? null;
     const conservativeFinish: number | null =
       high === null || step.maxMinutes === null ? null : minute(high.finish);
@@ -125,6 +136,8 @@ export function timeline(start: number, segments: readonly TimelineSegment[]): T
       earliestStart,
       earliestFinish,
       earliestWaitMinutes: low.waitMinutes,
+      minWaitMinutes: conservative === null ? 0 : Math.max(0, floor - conservative),
+      maxWaitMinutes: Math.max(0, lateOpening - early),
       conservativeStart,
       conservativeFinish,
       waitMinutes: high?.waitMinutes ?? null,
@@ -174,13 +187,16 @@ export function elapsedBounds(
     if (rows[i]!.id !== step.id) throw new RangeError("时间线与区段顺序不一致。");
     // Work in minutes since entry. An unbounded approach can absorb every
     // finite opening wait, without making a bounded visit itself unbounded.
-    const floor = step.earliestStart ?? 0;
+    // Counting starts at actual entry. An uncertain opening at the entry itself
+    // cannot add a second wait to the time spent inside.
+    const floor = i === first ? 0 : (step.earliestStart ?? 0);
+    const lateOpening = i === first ? 0 : (step.lateOpening ?? floor);
     const lateFloor = entry.conservativeStart === null ? 0 : floor - entry.conservativeStart;
     lower = minute(advanceSegment(lower, step.minMinutes, lateFloor).finish);
     upper =
       upper === null || step.maxMinutes === null
         ? null
-        : minute(advanceSegment(upper, step.maxMinutes, floor - entry.earliestStart).finish);
+        : minute(advanceSegment(upper, step.maxMinutes, lateOpening - entry.earliestStart).finish);
   }
   return { lower, upper };
 }

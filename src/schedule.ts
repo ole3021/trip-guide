@@ -13,6 +13,7 @@ export type RouteBudget = {
   max: number;
   waiting: number;
   remaining: Map<string, number>;
+  trialEnd?: number;
 };
 
 export type RouteTotals = {
@@ -110,6 +111,19 @@ export function itinerary(
       1440,
       ...full.map((l) => (l.available ? minutes(l.available.end) : 1440)),
     );
+    // A proposed departure fixes the simulation origin, never the traveler's
+    // availability or the entry window. Every variant must use the same clock.
+    let trialStart: number | undefined;
+    if (route?.trialStart) {
+      if (guide.mode !== "day" || free)
+        reject("trial_mode", "建议动身时刻只适用于按天的有序路线", []);
+      else {
+        trialStart = minutes(route.trialStart);
+        if (trialStart < fullStart || trialStart > fullEnd)
+          reject("trial_window", "建议动身时刻须在全程可用时段内", []);
+      }
+    }
+    const origin = trialStart ?? fullStart;
     const from = Math.max(0, ...limits.map((l) => minutes(l.available?.start ?? "00:00")));
     const until = Math.min(
       1440,
@@ -205,7 +219,7 @@ export function itinerary(
       const seen = new Set(prior?.seen ?? visited);
       let area = prior?.area ?? lastArea;
       let walking = 0;
-      let end = prior?.end ?? fullStart;
+      let end = prior?.end ?? origin;
       let active = prior?.active ?? 0;
       let latestDeparture = prior?.latestDeparture ?? until;
       let previous = "";
@@ -292,6 +306,9 @@ export function itinerary(
         );
         const ceiling = Math.min(close, target.slot ? minutes(target.slot.end) : target.close);
         const start = slot ? minutes(slot.start) : floor;
+        // The on-site clock starts at admission. Arrival already includes any
+        // wait for the inbound service, so add only the remaining entry delay.
+        if (first && id === group.selected[0]) approachWait += Math.max(0, start - arrival);
         const finish = slot ? minutes(slot.end) : start + a.durationMinutes;
         if (start < floor)
           conflict(
@@ -333,12 +350,12 @@ export function itinerary(
       // and preserve idle gaps between appointments when computing the lower bound.
       const { duration: exit, wait: exitWait } = travel(tail);
       const finish = end + exit + exitWait;
-      const cumulative = Math.max(active + exit, finish - latestDeparture);
+      const cumulative = Math.max(active + exit, finish - (trialStart ?? latestDeparture));
       const duration = cumulative - (prior?.elapsed ?? 0);
       // A flexible origin may absorb some waiting. Only the part actually
       // counted before entry or after the last visit falls outside on-site time.
       const departed = finish - cumulative;
-      const approachDelay = Math.max(0, approachWait - Math.max(0, departed - fullStart));
+      const approachDelay = Math.max(0, approachWait - Math.max(0, departed - origin));
       const exitDelay = Math.min(exitWait, cumulative - active - exit);
       const onsite = duration - approach - approachDelay - (last ? exit + exitDelay : 0);
       const localWalking = walking - approachWalking + (last ? 0 : exitWalking);
@@ -431,7 +448,7 @@ export function itinerary(
         // The forward pass starts as early as possible. Postponing the
         // origin to absorb avoidable waits shifts each stop until its
         // original clock gate takes over. Fixed appointments stay put.
-        const departure = end - elapsed;
+        const departure = trialStart ?? end - elapsed;
         const remaining = new Map<string, number>();
         for (const [id, stop] of primary.stops) {
           const finish = Math.max(stop.end, departure + stop.active);
@@ -442,6 +459,7 @@ export function itinerary(
           max: primary.duration,
           waiting: primary.duration - (active - (progress?.active ?? 0)),
           remaining,
+          ...(trialStart !== undefined && { trialEnd: end }),
         });
       }
       totals?.push({

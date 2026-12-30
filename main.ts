@@ -1,21 +1,25 @@
 import { ask, code, loomInputSchema, workflow, type CodeContext } from "@intloom/loom-sdk";
-import type { Brief, Draft, EditorialReview, Need } from "./src/contract.ts";
+import type { Brief, Draft, EditorialReview, Need, Timing } from "./src/contract.ts";
 import { deliver, needsRevision, resultSchema } from "./src/deliver.ts";
 import {
   plan,
+  revise,
   orient,
   propose,
   scope,
   estimateRoute,
   studyRoute,
+  scheduleDays,
+  rewriteWording,
   type proposalSchema,
 } from "./src/planning.ts";
 import { wikidataPoints } from "./src/wikidata.ts";
 import { matchCity, readGazetteer, type Point } from "./src/gazetteer.ts";
-import { clean, isGazetteer, readRequest } from "./src/research.ts";
+import { clean, explorationBudget, isGazetteer, readRequest } from "./src/research.ts";
 import { checkOffer, review, verdict, words } from "./src/review.ts";
 import { guide, editGuide, type Edition } from "./src/edition.ts";
 import { evidenceIndex, loadResearch } from "./src/research-tools.ts";
+import { joinDays, projectDays, type DayCopy } from "./src/schedule-stage.ts";
 import { audit } from "./src/audit.ts";
 import {
   answered,
@@ -249,6 +253,43 @@ const save = code({
   },
 });
 
+function revisionNotice(
+  brief: Pick<Brief, "mode" | "dayCount"> & {
+    conditional?: readonly unknown[] | undefined;
+    openChecks?: readonly unknown[] | undefined;
+    dates: readonly string[];
+  },
+) {
+  // Keep private reviewer text local. Offer a concrete next step for
+  // unresolved journey conditions without presenting a rejected route.
+
+  if ((brief.conditional?.length || brief.openChecks?.length) && brief.mode !== "free") {
+    const overnight = (brief.dayCount ?? brief.dates.length) > 1;
+    return [
+      "仍无法确认全程衔接，未交付。请核对出行日期、抵离时限和首末班或通行窗口。" +
+        (overnight ? "还需核对住宿点、夜间返房和次日出发条件。" : "") +
+        "可带上已知条件重新规划，或先要求只比较方向和待核事项。",
+    ];
+  }
+  return ["部分旅行要求或依据仍无法核实，请检查所选体验与限制。"];
+}
+
+function rejectedByReviewer(result: {
+  issues: readonly string[];
+  checks: readonly { outcome: string }[];
+}) {
+  return result.issues.length > 0 || result.checks.some((check) => check.outcome === "failed");
+}
+
+// An incomplete receipt can be repaired without rewriting the text. A
+// substantive rejection, however, must not become a lottery on the same
+// canonical document. Compare after any technical correction and span lookup.
+const admitRepair = code({
+  fn(input: { packet: string; blocked: string[] }) {
+    return { packet: input.blocked.length ? "" : input.packet, issues: input.blocked };
+  },
+});
+
 export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSchema })
   .step("load", load)
   .step("orient", orient, { input: (data) => JSON.stringify(data) })
@@ -297,7 +338,13 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
           },
         })
         .step("propose", propose, {
-          input: ({ brief, trip, research }) => JSON.stringify({ brief, trip, research }),
+          input: ({ brief, trip, research }) =>
+            JSON.stringify({
+              brief,
+              trip,
+              research,
+              explorationRemaining: Math.max(0, explorationBudget - (research?.requests ?? 0)),
+            }),
           route: {
             select: (proposal, { steps }) => {
               const { brief, trip } = steps.checkCorrection ?? steps.checkIntent!;
@@ -389,7 +436,56 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
     research: steps.refreshResearch ?? steps.hints!.research!,
     ...(steps.studyRoute && { study: steps.studyRoute }),
   }))
-  .step("plan", plan, { input: (input) => JSON.stringify(input) })
+  .step("chooseSchedule", code({ fn: ({ needed }: { needed: boolean }) => needed }), {
+    input: (_, { steps }) => ({ needed: !!steps.studyRoute?.unresolved.length }),
+    route: {
+      select: (v) => (v ? "schedule" : "plan"),
+      cases: { schedule: "scheduleDays", plan: "plan" },
+    },
+  })
+  .step("scheduleDays", scheduleDays, { input: (_, { steps }) => JSON.stringify(steps.planning!) })
+  .step(
+    "projectDays",
+    code({
+      fn: ({ brief, days }: { brief: Brief; days: Timing[] }) => projectDays(brief, days),
+    }),
+    {
+      input: ({ days }, { steps }) => ({ days, brief: steps.current!.brief }),
+    },
+  )
+  .step("plan", plan, {
+    input: (_, { steps }) => JSON.stringify({ ...steps.planning!, schedule: steps.projectDays }),
+  })
+  .step(
+    "joinSchedule",
+    code({
+      fn: ({
+        written,
+        days,
+      }: {
+        written: { draft: EditorialReview["draft"] } | { copy: DayCopy };
+        days: Timing[];
+      }) => {
+        const draft = "draft" in written ? written.draft : joinDays(written.copy, days);
+        const mismatch =
+          "copy" in written && (!("decision" in draft) || draft.options.some((o) => !o.timing));
+        return {
+          draft,
+          issues: mismatch ? ["引用的日程与本次试算不匹配，未采用。请逐日核对完整行程。"] : [],
+        };
+      },
+    }),
+    {
+      input: ({ written }, { steps }) => ({
+        written,
+        days: steps.projectDays && !steps.projectDays.issues.length ? steps.projectDays.days : [],
+      }),
+      route: {
+        select: ({ issues }) => (issues.length ? "stop" : "ready"),
+        cases: { stop: "unconfirmed", ready: "review" },
+      },
+    },
+  )
   .step("review", review, {
     input: ({ draft }, { steps }) => ({
       ...steps.current!,
@@ -401,15 +497,40 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
       cases: { ready: "examine", fix: "correctDraft" },
     },
   })
-  .step("correctDraft", plan, {
+  .step("correctDraft", revise, {
+    input: ({ packet, ...feedback }, { steps }) =>
+      JSON.stringify({ ...steps.planning!, ...feedback }),
+  })
+  .step("reviewCorrection", review, {
+    input: ({ revision }, { steps }) => ({
+      ...steps.current!,
+      draft: steps.review!.draft,
+      revision,
+      author: "correctDraft",
+    }),
+    route: {
+      select: (v, { steps }) =>
+        v.packet
+          ? "ready"
+          : steps.studyRoute && "changes" in steps.correctDraft!.revision
+            ? "fix"
+            : "stop",
+      cases: { ready: "examine", fix: "correctChanges", stop: "unconfirmed" },
+    },
+  })
+  // A compact correction can fail on one pointer or leave a dependent
+  // constraint unresolved. Re-author once against the actual surviving
+  // document. The new author must obtain its own source receipts.
+  .step("correctChanges", revise, {
     input: ({ packet, ...feedback }, { steps }) =>
       JSON.stringify({ ...steps.planning!, ...feedback }),
   })
   .step("checkDraft", review, {
-    input: ({ draft }, { steps }) => ({
+    input: ({ revision }, { steps }) => ({
       ...steps.current!,
-      draft,
-      author: "correctDraft",
+      draft: steps.reviewCorrection!.draft,
+      revision,
+      author: "correctChanges",
     }),
     route: {
       select: (v) => (v.packet ? "ready" : "stop"),
@@ -422,7 +543,7 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
       reviewer: "examine",
       result,
       brief: steps.current!.brief,
-      reviewed: steps.checkDraft ?? steps.review!,
+      reviewed: steps.checkDraft ?? steps.reviewCorrection ?? steps.review!,
     }),
     output: (issues, { steps }) =>
       steps.examine!.briefConflict
@@ -436,32 +557,33 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
           ? "stop"
           : issues.length
             ? "fix"
-            : "decision" in (steps.checkDraft ?? steps.review!).draft
+            : "decision" in (steps.checkDraft ?? steps.reviewCorrection ?? steps.review!).draft
               ? "answer"
               : "guide",
       cases: { stop: "unconfirmed", fix: "repair", answer: "save", guide: "approved" },
     },
   })
-  .step("repair", plan, {
+  .step("repair", revise, {
     input: (issues, { steps }) => {
-      const { packet, ...feedback } = steps.checkDraft ?? steps.review!;
+      const { packet, ...feedback } = steps.checkDraft ?? steps.reviewCorrection ?? steps.review!;
       return JSON.stringify({ ...steps.planning!, ...feedback, issues });
     },
   })
   .step("reviewRepair", review, {
-    input: ({ draft }, { steps }) => ({
+    input: ({ revision }, { steps }) => ({
       ...steps.current!,
-      draft,
+      draft: (steps.checkDraft ?? steps.reviewCorrection ?? steps.review!).draft,
+      revision,
       author: "repair",
     }),
     route: {
       select: (v) => (v.packet ? "ready" : "fix"),
-      cases: { ready: "examineRepair", fix: "correctRepair" },
+      cases: { ready: "admitRepair", fix: "correctRepair" },
     },
   })
   // A revised draft has the same structural and per-author source obligations
   // as the first draft. A technical correction still needs a new independent review.
-  .step("correctRepair", plan, {
+  .step("correctRepair", revise, {
     input: ({ packet, ...feedback }, { steps }) =>
       JSON.stringify({
         ...steps.planning!,
@@ -470,51 +592,170 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
       }),
   })
   .step("checkRepair", review, {
-    input: ({ draft }, { steps }) => ({
+    input: ({ revision }, { steps }) => ({
       ...steps.current!,
-      draft,
+      draft: steps.reviewRepair!.draft,
+      revision,
       author: "correctRepair",
     }),
+    route: {
+      select: (v) => (v.packet ? "ready" : "stop"),
+      cases: { ready: "admitRepair", stop: "unconfirmed" },
+    },
+  })
+  .step("admitRepair", admitRepair, {
+    input: ({ packet, draft }, { steps }) => {
+      const initial = steps.checkDraft ?? steps.reviewCorrection ?? steps.review!;
+      const rejected = rejectedByReviewer(steps.examine!);
+      return {
+        packet,
+        blocked:
+          rejected && JSON.stringify(draft) === JSON.stringify(initial.draft)
+            ? revisionNotice(steps.current!.brief)
+            : [],
+      };
+    },
     route: {
       select: (v) => (v.packet ? "ready" : "stop"),
       cases: { ready: "examineRepair", stop: "unconfirmed" },
     },
   })
   .step("examineRepair", audit, { input: (v) => v.packet })
+  // A correction can move a deadline on a later day. Allow one bounded
+  // follow-up only for a studied itinerary with a concrete editorial defect.
+  // Never reroll a rejected draft or ask a writer to waive a brief conflict.
   .step("reassessment", verdict, {
-    output: (issues, { steps }) => {
-      if (!issues.length) return [];
-      // Keep private reviewer text local. Offer a concrete next step for
-      // unresolved journey conditions without presenting a rejected route.
-      const brief = steps.current!.brief;
-      if ((brief.conditional?.length || brief.openChecks?.length) && brief.mode !== "free") {
-        const overnight = (brief.dayCount ?? brief.dates.length) > 1;
-        return [
-          "仍无法确认全程衔接，未交付。请核对出行日期、抵离时限和首末班或通行窗口。" +
-            (overnight ? "还需核对住宿点、夜间返房和次日出发条件。" : "") +
-            "可带上已知条件重新规划，或先要求只比较方向和待核事项。",
-        ];
-      }
-      return ["部分旅行要求或依据仍无法核实，请检查所选体验与限制。"];
-    },
     input: (result, { steps }) => ({
       reviewer: "examineRepair",
       result,
       brief: steps.current!.brief,
       reviewed: steps.checkRepair ?? steps.reviewRepair!,
     }),
+    output: (issues, { steps }) => {
+      if (!issues.length) return { action: "ok", issues: [] };
+      const audit = steps.examineRepair!;
+      const changed =
+        JSON.stringify((steps.checkDraft ?? steps.reviewCorrection ?? steps.review!).draft) !==
+        JSON.stringify((steps.checkRepair ?? steps.reviewRepair!).draft);
+      if (steps.studyRoute && changed && !audit.briefConflict && rejectedByReviewer(audit))
+        return { action: "revise", issues };
+      return { action: "stop", issues: revisionNotice(steps.current!.brief) };
+    },
+    route: {
+      select: (v, { steps }) =>
+        v.action === "stop"
+          ? "stop"
+          : v.action === "revise"
+            ? "fix"
+            : "decision" in (steps.checkRepair ?? steps.reviewRepair!).draft
+              ? "answer"
+              : "guide",
+      cases: { stop: "unconfirmed", fix: "reconcile", answer: "save", guide: "approved" },
+    },
+  })
+  .step("reconcile", revise, {
+    input: ({ issues }, { steps }) => {
+      const { packet, ...feedback } = steps.checkRepair ?? steps.reviewRepair!;
+      return JSON.stringify({
+        ...steps.planning!,
+        ...feedback,
+        issues,
+        instruction:
+          "这是最后一次修订。先处理仍会阻止采用的衔接和事实问题，删去无必要的依赖，保留全部核心目标。调整后从头核对各天实际到离和跨天休息。",
+      });
+    },
+  })
+  .step("checkedConnections", review, {
+    input: ({ revision }, { steps }) => ({
+      ...steps.current!,
+      draft: (steps.checkRepair ?? steps.reviewRepair!).draft,
+      revision,
+      author: "reconcile",
+    }),
+    output: (v, { steps }) => {
+      const candidate = JSON.stringify(v.draft);
+      const initial = steps.checkDraft ?? steps.reviewCorrection ?? steps.review!;
+      const changed =
+        candidate !== JSON.stringify((steps.checkRepair ?? steps.reviewRepair!).draft) &&
+        candidate !== JSON.stringify(initial.draft);
+      return changed && (v.packet || v.wording)
+        ? v
+        : {
+            ...v,
+            packet: "",
+            wording: null,
+            issues: ["关键衔接仍未通过核对，未交付。请核实抵离、过夜及下一段的可用时段。"],
+          };
+    },
+    route: {
+      select: (v) => (v.packet ? "ready" : v.wording ? "rewrite" : "stop"),
+      cases: { ready: "examineConnections", rewrite: "rewriteWording", stop: "unconfirmed" },
+    },
+  })
+  // No unredacted field or previous verdict is sent to this editor.
+  .step("rewriteWording", rewriteWording, {
+    input: (v) => JSON.stringify(v.wording),
+  })
+  .step("verifyWording", review, {
+    input: (revision, { steps }) => ({
+      ...steps.current!,
+      draft: steps.checkedConnections!.draft,
+      wordingPaths: steps.checkedConnections!.wording!.paths,
+      revision,
+      author: "rewriteWording",
+    }),
+    output: (v, { steps }) => {
+      const candidate = JSON.stringify(v.draft);
+      const initial = steps.checkDraft ?? steps.reviewCorrection ?? steps.review!;
+      const changed =
+        candidate !== JSON.stringify((steps.checkRepair ?? steps.reviewRepair!).draft) &&
+        candidate !== JSON.stringify(initial.draft);
+      return changed && v.packet
+        ? v
+        : {
+            ...v,
+            packet: "",
+            issues: ["关键衔接仍未通过核对，未交付。请核实抵离、过夜及下一段的可用时段。"],
+          };
+    },
+    route: {
+      select: (v) => (v.packet ? "ready" : "stop"),
+      cases: { ready: "examineConnections", stop: "unconfirmed" },
+    },
+  })
+  .step("examineConnections", audit, {
+    input: (v) => v.packet,
+  })
+  .step("closeReview", verdict, {
+    output: (issues, { steps }) => {
+      if (!issues.length) return [];
+      return revisionNotice(steps.current!.brief);
+    },
+    input: (result, { steps }) => ({
+      reviewer: "examineConnections",
+      result,
+      brief: steps.current!.brief,
+      reviewed: steps.verifyWording ?? steps.checkedConnections!,
+    }),
     route: {
       select: (issues, { steps }) =>
         issues.length
           ? "stop"
-          : "decision" in (steps.checkRepair ?? steps.reviewRepair!).draft
+          : "decision" in (steps.verifyWording ?? steps.checkedConnections!).draft
             ? "answer"
             : "guide",
       cases: { stop: "unconfirmed", answer: "save", guide: "approved" },
     },
   })
   .map("approved", (_, { steps }) => {
-    const { draft } = steps.checkRepair ?? steps.reviewRepair ?? steps.checkDraft ?? steps.review!;
+    const { draft } =
+      steps.verifyWording ??
+      steps.checkedConnections ??
+      steps.checkRepair ??
+      steps.reviewRepair ??
+      steps.checkDraft ??
+      steps.reviewCorrection ??
+      steps.review!;
     if ("decision" in draft) throw new Error("仅行程需要整理为指南");
     return draft;
   })
@@ -548,14 +789,36 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
       ...steps.current!,
       draft,
       approved: steps.approved!,
-      author: steps.checkRepair
-        ? "correctRepair"
-        : steps.reviewRepair
-          ? "repair"
-          : steps.checkDraft
-            ? "correctDraft"
-            : "plan",
+      author: steps.verifyWording
+        ? "rewriteWording"
+        : steps.checkedConnections
+          ? "reconcile"
+          : steps.checkRepair
+            ? "correctRepair"
+            : steps.reviewRepair
+              ? "repair"
+              : steps.checkDraft
+                ? "correctChanges"
+                : steps.reviewCorrection
+                  ? "correctDraft"
+                  : "plan",
     }),
+    output: (v, { steps }) => {
+      if (!v.packet) return v;
+      // An editor can restore rejected wording even after a successful repair.
+      const candidate = JSON.stringify(v.draft);
+      const initial = steps.checkDraft ?? steps.reviewCorrection ?? steps.review!;
+      const repair = steps.checkRepair ?? steps.reviewRepair;
+      if (
+        (rejectedByReviewer(steps.examine!) && candidate === JSON.stringify(initial.draft)) ||
+        (repair &&
+          steps.examineRepair &&
+          rejectedByReviewer(steps.examineRepair) &&
+          candidate === JSON.stringify(repair.draft))
+      )
+        return { ...v, packet: "", issues: revisionNotice(steps.current!.brief) };
+      return v;
+    },
     route: {
       select: (v) => (v.packet ? "ready" : "stop"),
       cases: { ready: "examineEdition", stop: "unconfirmed" },
@@ -584,7 +847,15 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
         ? steps.approved!
         : (steps.retryEdit?.draft ??
           steps.edit?.draft ??
-          (steps.checkRepair ?? steps.reviewRepair ?? steps.checkDraft ?? steps.review!).draft),
+          (
+            steps.verifyWording ??
+            steps.checkedConnections ??
+            steps.checkRepair ??
+            steps.reviewRepair ??
+            steps.checkDraft ??
+            steps.reviewCorrection ??
+            steps.review!
+          ).draft),
       notes: steps.current!.trip.notes,
       words: words(steps.current!.trip),
       maps: input.files?.filter(isGazetteer) ?? [],

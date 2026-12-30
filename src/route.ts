@@ -1,3 +1,4 @@
+import { lightLines } from "./windows.ts";
 import { categories, categorySummary, duration } from "./budgets.ts";
 import type { WorkflowView } from "@intloom/loom-sdk";
 import type { z } from "zod";
@@ -122,19 +123,37 @@ function routeSteps(route: Input<Route>, draft: Input<Draft>) {
   const tail = route.legs.slice(cursor);
   // Invalid drafts still pass through projection for diagnostics. Do not
   // silently sort an unbound leg or turn a missing exit into a zero-cost one.
-  if (tail.some((leg) => leg.before) || Boolean(tail.length) === Boolean(route.endAtLastStop)) return;
+  if (tail.some((leg) => leg.before) || Boolean(tail.length) === Boolean(route.endAtLastStop))
+    return;
   if (route.legs.some((leg) => leg.minMinutes > leg.maxMinutes)) return;
   return steps.concat(tail);
+}
+
+function trialClock(value: number) {
+  const hour = String(Math.floor(value / 60) % 24).padStart(2, "0");
+  return (value >= 1440 ? "次日 " : "") + hour + ":" + String(value % 60).padStart(2, "0");
 }
 
 export function routeAdvice(route: Input<Route>, draft: Input<Draft>, budget?: RouteBudget) {
   const lines = [
     "原路线 " + route.start + " → " + route.end + "。调整活动后需重新核对交通和时间。",
   ];
+  lines.push(...lightLines(route.light));
+  const trialEnd = budget?.trialEnd;
+  if (trialEnd !== undefined)
+    lines.push(
+      "建议 " +
+        route.trialStart +
+        " 动身。以下活动结束和抵达时刻按各段上限试算，不代表实际班次或到达承诺。",
+    );
   const movement = categorySummary(route.legs);
   if (movement) lines.push("分项转场预算（已计入原路线，不含停留） · " + movement);
   if (route.legs.some((leg) => leg.notBefore))
-    lines.push("首班前到达须等候。能推迟出发时可减少等候，提前结束上一项不能让首班提前。");
+    lines.push(
+      trialEnd === undefined
+        ? "首班前到达须等候。能推迟出发时可减少等候，提前结束上一项不能让首班提前。"
+        : "首班前到达须等候。试算已计入等待，调整动身时刻须重新核算。",
+    );
   function activityName(id: string) {
     const key = draft.arrangements.find((a) => a.id === id)?.activityId;
     return draft.activities.find((a) => a.id === key)?.name ?? "待核对的安排";
@@ -146,7 +165,9 @@ export function routeAdvice(route: Input<Route>, draft: Input<Draft>, budget?: R
     // following group. Never print a reversed range for a single section.
     const total = min > max ? "按各段上限试算 " + max + " 分钟" : duration(min, max);
     lines.push(
-      "分段预算合计 " + total + "。后续预留按各段上限和时段限制试算，" +
+      "分段预算合计 " +
+        total +
+        "。后续预留按各段上限和时段限制试算，" +
         (waiting > 0 ? "本段含必要等候 " + waiting + " 分钟，" : "") +
         "未列出的等候另计。",
     );
@@ -157,8 +178,17 @@ export function routeAdvice(route: Input<Route>, draft: Input<Draft>, budget?: R
       let next = "";
       if (leg.last && route.endAtLastStop) next = "本段到此结束。";
       else if (remaining && remaining > 0)
-        next = (leg.last ? "离场至" : "结束后至") + route.end + "还需预留 " + remaining + " 分钟。";
-      lines.push(leg.stop + next);
+        next =
+          (trialEnd === undefined ? "活动结束至" : "此后至") +
+          route.end +
+          "还需预留 " +
+          remaining +
+          " 分钟。";
+      const finish =
+        trialEnd !== undefined && remaining !== undefined && !(leg.last && route.endAtLastStop)
+          ? "预计 " + trialClock(trialEnd - remaining) + " 活动结束。"
+          : "";
+      lines.push(leg.stop + finish + next);
       continue;
     }
     const basis = leg.basis === "unknown" ? "条件待核，暂留" : "预计";
@@ -187,6 +217,12 @@ export function routeAdvice(route: Input<Route>, draft: Input<Draft>, budget?: R
         (/[。！.？?]$/u.test(note) ? "" : "。"),
     );
   }
+  if (trialEnd !== undefined)
+    lines.push(
+      "预计 " +
+        trialClock(trialEnd) +
+        (route.endAtLastStop ? " 在" + route.end + "结束。" : " 抵达" + route.end + "。"),
+    );
   if (route.reduced) {
     const names = route.reduced.omit.map(activityName);
     lines.push("精简路线可略过" + names.join("、") + "。" + route.reduced.condition);

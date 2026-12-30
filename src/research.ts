@@ -95,6 +95,35 @@ function hasBody(text: string) {
   return !blocked.test(lines[0]!) && lines.some(contentLine);
 }
 
+// Discovery only. Exact words in a title miss multi-part names with no
+// whitespace. Bound the contribution of neighboring character matches and
+// untrusted snippets. Neither is retained as evidence.
+export function relevance(query: string) {
+  const normalize = (value: string) => value.normalize("NFKC").toLowerCase();
+  const tokens = normalize(query)
+    .split(/\s+/u)
+    .filter((t) => t.length >= 2 && !/^\d/u.test(t));
+  const pairs = new Set<string>();
+  for (const word of tokens) {
+    for (const match of word.matchAll(/(?=(\p{Script=Han}{2}))/gu)) pairs.add(match[1]!);
+  }
+  return (hit: { title: string; snippet?: string | undefined }) => {
+    const title = normalize(hit.title);
+    const preview = normalize((hit.snippet ?? "").slice(0, 500));
+    const words = tokens.reduce(
+      (n, t) => n + (title.includes(t) ? 1 : preview.includes(t) ? 0.4 : 0),
+      0,
+    );
+    if (!pairs.size) return words;
+    let count = 0;
+    for (const pair of pairs) {
+      if (title.includes(pair)) count += 2;
+      else if (preview.includes(pair)) count++;
+    }
+    return words + (2 * count) / pairs.size;
+  };
+}
+
 export async function researchTrip(
   brief: Pick<Brief, "overview" | "focus" | "experience"> & { priority?: string[] },
   context: ResearchContext,
@@ -229,12 +258,8 @@ export async function collectPages<T extends Omit<Page, "text">>(
             /\.gov(?:\.|$)/iu.test(new URL(url).hostname) ||
               /官方|公告|须知|official|notice/iu.test(title),
           );
-    const tokens = query
-      .toLowerCase()
-      .split(/\s+/u)
-      .filter((t) => t.length >= 2 && !/^\d/u.test(t));
-    const priority = (hit: { url: string; title: string }) =>
-      authority(hit) + tokens.filter((t) => hit.title.toLowerCase().includes(t)).length;
+    const score = relevance(query);
+    const priority = (hit: { url: string; title: string }) => authority(hit) + score(hit);
     const ranked = hits.results
       .filter((hit) => publicSource(hit.url))
       .sort((a, b) => priority(b) - priority(a))

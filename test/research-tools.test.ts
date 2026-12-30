@@ -172,7 +172,7 @@ test("conditional advice can verify cached originals but never start detailed re
   await evidenceIndex(f, "青湾");
   const first = await f.search("propose", query("青湾 湖岸"));
   await evidenceIndex(f, undefined, { conditional: true });
-  for (const author of ["plan", "correctDraft", "repair"]) {
+  for (const author of ["plan", "correctDraft", "correctChanges", "repair"]) {
     const result = await f.search(author, query("青湾 饭店"));
     assert.equal(result.requests, first.requests);
     assert.match(result.diagnostics.join(" "), /不再检索/);

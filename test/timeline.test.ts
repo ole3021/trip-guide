@@ -149,6 +149,39 @@ test("a fixed first service forces waiting that cannot be recovered by finishing
   }
 });
 
+test("opening estimates use opposite arrivals for wait bounds and separate cutoffs", () => {
+  const steps = [
+    segment("approach", 20, 30),
+    { ...segment("photo", 10), earliestStart: 140, lateOpening: 180, latestFinish: 175 },
+  ];
+  const result = timeline(100, steps);
+  const [lead, photo] = result.rows;
+  assert.equal(result.status, "conditional");
+  assert.equal(result.earliestFinish, 150);
+  assert.equal(result.conservativeFinish, 190);
+  assert.equal(photo!.minWaitMinutes, 10);
+  assert.equal(photo!.maxWaitMinutes, 60);
+  assert.equal(lead!.latestStart, null);
+  assert.equal(lead!.optimisticLatestStart, 145);
+  assert.deepEqual(elapsedBounds(result.rows, steps, 1, 1), { lower: 10, upper: 10 });
+  assert.deepEqual(elapsedBounds(result.rows, steps, 0, 1), { lower: 50, upper: 90 });
+  assert.throws(() => timeline(0, [{ ...steps[1]!, lateOpening: 139 }]), RangeError);
+});
+
+test("unknown approach keeps a local wait bounded without guaranteeing arrival", () => {
+  const steps = [
+    segment("approach", 20, null),
+    segment("walk", 10),
+    { ...segment("photo", 10), earliestStart: 140, lateOpening: 180 },
+  ];
+  const result = timeline(100, steps);
+  assert.equal(result.conservativeFinish, null);
+  assert.equal(result.rows[2]!.minWaitMinutes, 0);
+  assert.equal(result.rows[2]!.maxWaitMinutes, 50);
+  assert.deepEqual(elapsedBounds(result.rows, steps, 1, 2), { lower: 20, upper: 70 });
+  assert.deepEqual(elapsedBounds(result.rows, steps, 0, 2), { lower: 50, upper: null });
+});
+
 test("waiting at an opening absorbs uncertainty, but only within the opening margin", () => {
   const steps = [
     segment("arrival", 20, 80),

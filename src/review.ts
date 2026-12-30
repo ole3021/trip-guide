@@ -1,11 +1,13 @@
-import { code } from "@intloom/loom-sdk";
+import { tripMovement, optionTiming } from "./decision-timing.ts";
+import { code, type JsonValue } from "@intloom/loom-sdk";
 import { auditInput, auditIssues, type Audit } from "./audit.ts";
 import type { Brief, Draft, EditorialReview } from "./contract.ts";
 import type { Conversation } from "./decisions.ts";
 import { clockText, pricesMatch, reservationRule, transportSchedule } from "./evidence.ts";
-import { privateLabel, publicTextIssues } from "./public.ts";
+import { privateLabel, publicTextIssues, safeText } from "./public.ts";
 import { approvedCopy } from "./edition.ts";
 import { evidenceIndex, indexResearch, loadResearch, readIds } from "./research-tools.ts";
+import { applyRevision, wordingOnly, type Revision } from "./revision.ts";
 import { corroborates, routeSourceIds, timetable } from "./route.ts";
 import { resolveSpans } from "./source-spans.ts";
 import { canReview, prepareValidation } from "./validation.ts";
@@ -167,12 +169,52 @@ export const checkOffer = code({
 });
 
 // Only Code hydrates all originals. Planning and review have separate, per-step read receipts.
+// Localize a rejected field without repeating its contents. The whole-document
+// check remains authoritative, including patterns spanning multiple fields.
+export function unsafeFields(value: unknown, path = ""): string[] {
+  if (typeof value === "string")
+    return safeText(value) &&
+      safeText(value.normalize("NFKC")) &&
+      !privateLabel.test(value.normalize("NFKC"))
+      ? []
+      : [path];
+  if (!value || typeof value !== "object") return [];
+  return Object.entries(value).flatMap(([key, part]) =>
+    key === "quote" || !/^[a-zA-Z0-9]+$/u.test(key) ? [] : unsafeFields(part, path + "/" + key),
+  );
+}
+
+// The editor reads its own evidence. Send only text that also passes the
+// whole-document check after redaction, including across field boundaries.
+export function wordingContext(draft: EditorialReview["draft"]) {
+  const context: Record<string, JsonValue> = JSON.parse(
+    JSON.stringify(draft, (key, value) => (key === "quote" ? undefined : value)),
+  );
+  return publicTextIssues(context).length ? undefined : context;
+}
+
 export const review = code({
-  async fn(input: Proposal & { author: string; approved?: Draft }, context) {
+  async fn(
+    input: Proposal & {
+      author: string;
+      approved?: Draft;
+      revision?: Revision;
+      wordingPaths?: string[];
+    },
+    context,
+  ) {
     const { trip, brief, author, approved } = input;
-    const research = await loadResearch(context, input.draft);
+    const allowed =
+      !input.wordingPaths || (input.revision && wordingOnly(input.revision, input.wordingPaths));
+    const revised = !allowed
+      ? undefined
+      : input.revision
+        ? applyRevision(input.draft, input.revision)
+        : input.draft;
+    const source = revised ?? input.draft;
+    const research = await loadResearch(context, source);
     const read = await readIds(context, author);
-    const { draft, invalid } = resolveSpans(input.draft, research.pages, read);
+    const { draft, invalid } = resolveSpans(source, research.pages, read);
     const candidate = {
       brief,
       draft,
@@ -183,6 +225,7 @@ export const review = code({
     const report = await prepareValidation(candidate, context);
     const unread = unreadSources(draft, read);
     const issues = [
+      ...(revised ? [] : ["本次修改未能完整应用，已保留原稿。请核对修改的位置和内容。"]),
       ...invalid.map(
         (id) => id + " 原文定位失败。请复读原文，选唯一的起止短语，或直接摘取有完整含义的短句。",
       ),
@@ -192,14 +235,53 @@ export const review = code({
     // The revising author may still have a final read left. Preserve only
     // current, unspent leads here, outside the independent audit packet.
     const { hits } = await evidenceIndex(context);
+    const paths = report.issues.some((i) => i.rule === "public_text") ? unsafeFields(draft) : [];
+    const masked =
+      author === "reconcile" &&
+      revised &&
+      paths.length > 0 &&
+      paths.length <= 64 &&
+      !unread.length &&
+      !invalid.length &&
+      report.issues.every((i) => i.rule === "public_text") &&
+      paths.every((path) =>
+        /\/(label|idea|how|why|title|intro|advice|summary|body|condition|conclusion|tradeoff|next|check|fallback|anchor)$/u.test(
+          path,
+        ),
+      )
+        ? applyRevision(draft, { changes: paths.map((path) => ({ path, value: "待重写" })) })
+        : undefined;
+    const wordingDraft = masked && wordingContext(masked);
     return {
-      draft,
+      draft: revised ? draft : input.draft,
       issues,
+      // A decision can have several independent day gates. Point to real
+      // fields in the current draft, including after a rejected atomic edit.
+      ...("decision" in draft && {
+        timingPaths: draft.options.flatMap((option, i) => {
+          if (!option.timing) return [];
+          const base = "/options/" + i + "/timing";
+          return [
+            {
+              target: "option-" + (i + 1),
+              steps: base + "/steps",
+              ...(option.timing.gate && { gate: base + "/gate" }),
+            },
+          ];
+        }),
+      }),
       findings: report.issues,
+      ...(paths.length && { privateFields: paths }),
+      ...(wordingDraft && { wording: { paths, draft: wordingDraft } }),
       calculation: report.timelines ?? report.totals,
+      ...("decision" in draft &&
+        draft.decision === "conditional" && {
+          movement: tripMovement(brief, draft),
+          itinerary: draft.options.map((_, i) => optionTiming(brief, draft, i)?.lines ?? []),
+        }),
       research: { ...indexResearch(research), ...(hits && { hits }) },
       packet:
-        !unread.length && !invalid.length && canReview(report)
+        revised && !unread.length && !invalid.length && canReview(report)
           ? auditInput(trip, candidate, approved && approvedCopy(approved))
           : "",
     };
