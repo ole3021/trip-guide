@@ -1,0 +1,22 @@
+[
+  [
+    "candidate",
+    "agent",
+    "previous"
+  ],
+  [
+    "agent",
+    "previous",
+    "candidate"
+  ],
+  [
+    "previous",
+    "candidate",
+    "agent"
+  ],
+  [
+    "previous",
+    "candidate",
+    "agent"
+  ]
+]

@@ -1,10 +1,12 @@
 # Trip discovery and feasibility review
 
+See [the follow-up review](evaluation/RESULTS.md) for the analysis of withheld guides, paired runs against `5ce1b22` and current checks. The observations below describe the earlier revisions.
+
 Local observations on December 30, 2026. The comparison found useful improvements and several failures. It does not establish a win rate or the accuracy of real travel information.
 
 ## Repeatable checks
 
-The starting revision was `fea06ad`. The final local checks used Node 26.13.0, Bun 1.4.4 and the Intloom 0.9.0 archives built at the revision pinned in the [CI workflow](.github/workflows/check.yml).
+The starting revision was `fea06ad`. The checks for that revision used Node 26.13.0, Bun 1.4.4 and the Intloom 0.9.0 archives built at the revision pinned in the [CI workflow](.github/workflows/check.yml).
 
 - `bun run check` covers type checking, 227 Node tests, Loom inspection and compilation, the four entries, actual Kernel tool rounds with fixtures, and an isolated browser reader. The same 227 unit tests passed under Bun. The publication test inspects the credentials option passed to fetch because Bun's Request constructor reports a different value.
 - The CLI exercised 19 main Runs, three samples, preference management and 154 scripted replies. The diagnostics harness exercised 18 scenarios. These include a retry of an invalid edit, withholding a second invalid edit and a reviewer rejecting changed meaning. The CI packing procedure repeated both suites from a fresh npm install outside the working tree.
