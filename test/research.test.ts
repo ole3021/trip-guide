@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clean, publicSource, readRequest, researchTrip, safeText } from "../src/research.ts";
+import {
+  clean,
+  publicSource,
+  readRequest,
+  relevance,
+  researchTrip,
+  safeText,
+} from "../src/research.ts";
 import { suzhou } from "./fixtures/suzhou.ts";
 
 test("counted lodging options remain public while home disclosures stay private", () => {
@@ -342,4 +349,18 @@ test("remove traveler and messaging labels before planning and preserve the dest
   assert.match(prompt, /杭州散步/);
   assert.match(notes[0]!, /拍照/);
   assert.doesNotMatch(JSON.stringify({ prompt, notes }), /测试甲|visitor|Alex|１２３４５/);
+});
+
+test("multi-part queries rank both ends above a nearby place, even without word breaks", () => {
+  const score = relevance("青岚港到白沙岛 轮渡");
+  const partial = { title: "青岚港轮渡", snippet: "青岚港至北岸时刻" };
+  const both = { title: "白沙岛轮渡", snippet: "从青岚港出发" };
+  assert.ok(score(both) > score(partial));
+  assert.ok(score({ title: "白沙岛轮渡往返青岚港" }) > score(both));
+  assert.equal(
+    score({ title: "广告", snippet: "青岚港".repeat(50) }),
+    score({ title: "广告", snippet: "青岚港" }),
+  );
+  const en = relevance("Oslo Bergen Train");
+  assert.ok(en({ title: "Train Times", snippet: "Oslo – Bergen" }) > en({ title: "Train Times" }));
 });

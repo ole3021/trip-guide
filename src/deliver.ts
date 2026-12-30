@@ -11,7 +11,7 @@ import {
 import { choicesFor } from "./guide.ts";
 import { projectGuide } from "./projection.ts";
 import { safeText } from "./public.ts";
-import { optionTiming } from "./decision-timing.ts";
+import { tripMovement, optionTiming, orderedDays } from "./decision-timing.ts";
 import { checkDocument } from "./validate.ts";
 
 export { choicesFor };
@@ -226,16 +226,42 @@ export async function deliver(
       "",
     ];
     for (const gap of review.research.gaps) lines.push("待核对 · " + gap, "");
+    // On a long trip a traveler needs to see every day's decision before
+    // scrolling through individual transfers. Reorder the same projection,
+    // without a second writer or a new set of figures.
+    const byDay = orderedDays(review.brief, draft) && draft.options.length > 1;
+    const details: string[] = [];
+    if (byDay) {
+      for (const summary of tripMovement(review.brief, draft)) lines.push(summary, "");
+      lines.push(
+        draft.next,
+        "",
+        "> 先看每天的取舍和停止条件。文末逐段列出时间和依据。倒推的界线只检验预算，若实际通行要求更早，以更早的时间为准。",
+        "",
+      );
+    }
     const used = new Set<string>();
     for (const [i, option] of draft.options.entries()) {
       lines.push("## " + option.name, "", option.tradeoff, "", option.condition, "");
-      for (const line of optionTiming(review.brief, draft, i)?.lines ?? []) lines.push(line, "");
+      const calculation = optionTiming(review.brief, draft, i);
+      const expanded = byDay && calculation;
+      const ledger = expanded ? details : lines;
+      if (expanded) {
+        const end = expanded.overviewEnd - (expanded.compact ? expanded.highlights.length : 0);
+        lines.push(...expanded.lines.slice(0, end).flatMap((line) => [line, ""]));
+        if (expanded.highlights.length)
+          lines.push("关键节点（已计入分段预算）", "", ...expanded.highlights, "");
+        ledger.push("### " + option.name, "");
+      }
+      for (const line of calculation?.lines.slice(expanded ? expanded.overviewEnd : 0) ?? [])
+        ledger.push(line, "");
       for (const fact of option.facts) {
         used.add(fact.sourceId);
-        lines.push("- " + fact.claim + " [^" + fact.sourceId + "]", "");
+        ledger.push("- " + fact.claim + " [^" + fact.sourceId + "]", "");
       }
     }
-    lines.push(draft.next, "");
+    if (byDay) lines.push("## 逐段时间与依据", "", ...details);
+    else lines.push(draft.next, "");
     for (const page of review.research.pages)
       if (used.has(page.id))
         lines.push("[^" + page.id + "]: <" + page.url + "> · " + page.retrievedAt, "");

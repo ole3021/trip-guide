@@ -6,6 +6,8 @@ Each case starts with the same prompt for a professional travel advisor, the pre
 
 ## Fresh online comparison
 
+[Follow-up on delivery after #10](DELIVERY.md) records fresh consultations, failures and elapsed times, with separate checks of the proposed journey.
+
 See [the follow-up from main after #8](FIELD.md) for eight new rounds, including two failed web trials and a desk review of route feasibility. The [earlier online results](LIVE.md) document the original baseline and the preceding changes. Each run must start in a new directory. Copy only scripts, test inputs and built packages. Do not copy consultation directories, web responses or scores. The live runner rejects `TRIP_REPLAY_DISCOVERY`. The pinned pre-PR build differs from the offline comparison below.
 
 Use Node with TypeScript stripping, the pinned local dependencies and a signed-in Codex CLI. The program invokes real models. Each consultation allows up to 48 advisor calls, six simulated replies and 20 web searches plus reads **combined**. Judges and travelers cannot access the relay. Costs, throttling and elapsed time depend on the configured services. Use only synthetic travelers without personal information. Keep the resulting private directory out of source control.
@@ -86,3 +88,28 @@ To isolate a change after discovery, prepare a new iteration as above and set `T
 - The two Loom arms execute the actual Intloom Kernel with a local Responses adapter. Its provider name is a placeholder. Each inference uses a fresh read-only Codex session with memory, web search and subagents disabled. The advisor can request the Loom's own tools via the adapter. The Kernel web provider is disabled.
 - The audit checks CLI session separation, unplanned tool use, separation of the hidden scenario from the advisor, the judge inputs and the final files. `report.json` distinguishes Kernel success, application status, delivered text, a complete guide and v3 compatibility. When a JSON file exists the report parses it and compares the rendered Markdown with the actual file.
 - The judge scores usefulness, honesty, timing, intent and completeness from 0 to 2 per case. Token counts include repeated CLI context. Cached input is a subset of input. Counts for the advisor, traveler and judge stay separate. The harness cannot measure the actual bill, live service accuracy or traveler satisfaction.
+
+## Independent clock check
+
+Run `node evaluation/check-clock.ts` from the project root. The fixed seed generates 10,000 small transfer chains. A separate minute-by-minute simulation enumerates combinations of durations and opening windows. It compares the earliest and latest wait, elapsed intervals, actionable departure deadlines and the first departure that fits the available time. The deadlines and openings here are small integers. For unbounded steps the simulation tests the floor and a duration longer than any generated deadline. This is a regression check on generated inputs, without network access, model calls or travel data.
+
+## Isolating a failure
+
+Start with the behavior of one completed consultation. The following command reads local Intloom records and verifies that any claimed delivery matches the files on disk.
+
+```sh
+node evaluation/stages.mjs "$run_dir/candidate-0" "$run_dir/previous-0"
+```
+
+Pass Loom consultation directories from the live runner in the desired order. The output is one JSON row per argument. It omits answers, page text, paths and run IDs. Check `firstRejected` for the first returned step, `finalBlock` for the step that stopped the run, and `files` for the actual delivery. A later correction may resolve a rejection. A completed investigation may still have unresolved travel conditions. The optional timing stage has separate entries for selection, scheduling, projection and assembly. A workflow with no such steps is marked separately from one that skipped them. This diagnostic reads the local Intloom 0.9.0 execution format. Retain the run directory, its database and its working files together. Incomplete or unrecognized records are inconclusive.
+
+Run the deterministic tests for the affected areas first. A full run of the stage script checks that every unit test file belongs to exactly one group, continues after a failing group and exits unsuccessfully if any group fails.
+
+```sh
+node scripts/test-stages.mjs --list
+node scripts/test-stages.mjs route writing
+node scripts/test-stages.mjs
+bun run check
+```
+
+The unit groups exercise the brief, research, routing, writing, review and delivery. The last command also builds the Loom, runs the default CLI, exercises the tools with a local Kernel and checks the reader handoff. A fresh online comparison still requires separate consultations as described above. Neither script can award a traveler score or approve a draft.

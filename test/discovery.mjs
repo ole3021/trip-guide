@@ -305,6 +305,7 @@ export async function discovery({ run, cli, replies, requests, draft, approved, 
     route,
     unknown,
     study,
+    { days: timed.options.map(({ timing }) => timing) },
     timed,
     ok,
   );
@@ -314,6 +315,11 @@ export async function discovery({ run, cli, replies, requests, draft, approved, 
   assert.equal(unresolved.outcome.value.data.status, "saved");
   assert.equal(unresolved.outcome.files.length, 1);
   assert.deepEqual(modelInput(requests.at(-2)).study, study);
+  // An incomplete clock preview cannot fill missing legs in the draft.
+  // A separately written, complete plan is still reviewed from scratch.
+  const preview = modelInput(requests.at(-2)).schedule;
+  assert.equal(preview.days.length, 2);
+  assert.ok(preview.issues.length > 0);
   const planned = modelInput(requests.at(-2)).brief;
   assert.deepEqual(planned.openChecks, [{ day: 2, condition: unknown.outline[1].criticalUnknown }]);
   assert.equal(planned.conditional, undefined);
@@ -334,10 +340,10 @@ export async function discovery({ run, cli, replies, requests, draft, approved, 
     route,
     unknown,
     study,
+    { days: timed.options.map(({ timing }) => timing) },
     timed,
     reject,
-    timed,
-    reject,
+    timed, // Identical to the rejected draft. No second audit is allowed.
   );
   const withheld = (await run("--prompt", prompt + "，坐火车，第二天全程不超过300分钟")).result
     .outcome;

@@ -66,7 +66,9 @@ export function publicTextIssues(content: unknown) {
   ) {
     issues.push("预约状态只能取自用户已定事项，不可在自由文字中声称已预约");
   }
-  if (!safeText(publicText)) issues.push("包含私人信息、链接或嵌入内容，需移除");
+  const normalized = publicText.normalize("NFKC");
+  if (!safeText(publicText) || !safeText(normalized) || privateLabel.test(normalized))
+    issues.push("包含私人信息、链接或嵌入内容，需移除");
   if (
     /(?:保证有[票座]|余票充足|确认有[票座]|仍有余票|一定有[票座]|(?:余票|余座)\s*(?:为|有|[:：])?\s*\d+|(?:剩余|仅剩|还剩|尚余|还有|可订|剩下)\s*\d+\s*(?:张|个座|个名额|票|席|座|位)|(?:现有|当前|目前|今天|实时)(?:仍|还)?有?(?:余票|空位|空座|票可买|座位)|(?:已经|现已|目前)?(?:售罄|满座|已售完)|(?:tickets?|seats?) (?:are )?(?:available|left|remaining)|guaranteed seats?|sold out)/i.test(
       publicText.replace(/(?:不保证有[票座]|若售罄|如售罄|是否售罄|若满座|如满座)/g, ""),

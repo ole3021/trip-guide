@@ -826,3 +826,32 @@ test("a conditional draft points to the exact event fields that duplicate time a
   assert.equal(problem?.facts.fields, "timing.steps[0].anchor,timing.steps[1].label");
   assert.match(problem!.reason, /option-1.*steps\[0\]\.anchor/);
 });
+
+test("multi-day advice shows every decision before the ledger and preserves every audited line", async () => {
+  const r = overnightTrip();
+  time(r).steps[0]!.anchor = "开场";
+  const { reader } = JSON.parse(
+    auditInput({ prompt: r.words![0]!, notes: [], today: "2027-02-01" }, r),
+  );
+  let text = "";
+  const result = await deliver(r, {
+    runId: "two-days",
+    signal: new AbortController().signal,
+    fs: {
+      stat: async () => null,
+      read: async () => assert.fail("unexpected read"),
+      async write({ content }) {
+        text = content;
+      },
+    },
+  });
+  assert.equal(result.data.status, "saved");
+  const [front, detail] = text.split("## 逐段时间与依据");
+  assert.ok(front && detail);
+  assert.ok(front.includes(r.draft.next));
+  assert.match(front, /关键节点.*观演.*次晨.*条件不符/s);
+  assert.doesNotMatch(front, /- 休息 ·/);
+  assert.match(detail, /- 休息 · .*次日 06:00/);
+  for (const option of reader.options)
+    for (const line of option.calculation) assert.ok(text.includes(line), line);
+});

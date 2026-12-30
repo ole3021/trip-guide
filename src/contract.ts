@@ -184,10 +184,37 @@ const quote = text
     "原文短摘。长引文可用 @span(起始原文|||结束原文) 定位，两端各至少6字符且各自唯一，展开最多350字符。",
   );
 const detail = z.strictObject({ claim: text, quote });
+// A hypothetical area, deliberately coarse. No geocoding or network access.
+// A fixed offset is only meaningful within one time regime.
+const sampleDate = z.iso.date().regex(/^(?:18|19|20|21)\d\d-/);
+export const lightSample = z
+  .strictObject({
+    latitude: z.int().min(-90).max(90),
+    longitude: z.int().min(-180).max(180),
+    utcOffsetMinutes: z.int().min(-720).max(840),
+    start: sampleDate,
+    end: sampleDate.optional(),
+  })
+  .refine(({ start, end = start }) => {
+    const elapsed = Date.parse(end) - Date.parse(start);
+    return elapsed >= 0 && elapsed < 366 * 86400000;
+  }, "日照样本须按日期正序，含首尾不超过 366 天")
+  .describe(
+    "日照敏感时段的区域试算。取整度，东经北纬为正，UTC 时差分钟，同一时差内选代表日期或不超过一年的季节范围。不是出行日期或地点定位。",
+  );
+
+export const solarEvent = z.enum(["dawn", "sunrise", "sunset", "dusk"]);
+
 const route = z.strictObject({
+  light: lightSample.optional(),
   groupId: id,
   start: text,
   end: text,
+  trialStart: time
+    .optional()
+    .describe(
+      "仅 day 有序路线的建议动身时刻。主线、精简和替代都从此时起算，不能代替班次或预约依据",
+    ),
   resolves: z
     .array(id)
     .optional()
@@ -453,10 +480,16 @@ const adviceText = text.transform((value) => {
 // A decision can test a candidate chain without creating an executable H5 itinerary.
 // The model supplies inputs only. Elapsed time, cutoffs and conflicts are derived.
 export const timingSchema = z.strictObject({
+  light: lightSample.optional(),
   day: day.describe("第几天，从 1 开始"),
   from: text,
   to: text,
-  start: time.optional().describe("有依据的起算时刻。没有则按相对用时计算"),
+  start: time.optional().describe("题设或本项引文给出的起算时刻，与 trialStart 二选一"),
+  trialStart: time
+    .optional()
+    .describe(
+      "仅 conditional 可建议的出发时刻，须有 gate。只用于试算，不能作为班次、预约或不可行依据",
+    ),
   steps: z
     .array(
       z.strictObject({
@@ -483,6 +516,14 @@ export const timingSchema = z.strictObject({
           .optional()
           .describe(
             "只写事件名，不写数字时长和钟点。提前准备的分钟数另列步骤。系统按相邻事件分段核算",
+          ),
+        reachBy: solarEvent
+          .optional()
+          .describe("在区域样本最早的日照事件前完成此步。仅条件试算，准备提前量另列"),
+        waitUntil: solarEvent
+          .optional()
+          .describe(
+            "按样本早晚范围等到日照事件再开始此步，按最晚核算余量。仅条件试算，不能用作班次或亮灯依据",
           ),
         notBefore: time.optional().describe("实际可开始的下界，如首班"),
         startBy: time.optional().describe("最晚开始"),

@@ -273,6 +273,17 @@ try {
       assert.deepEqual(result.files, []);
       return;
     }
+    if (scenario === "traffic study clock") {
+      assert.equal(result.files.length, 1);
+      const text = await readFile(result.files[0].path, "utf8");
+      for (const copy of [model.at(-1), text]) {
+        assert.match(copy, /全程移动试算/);
+        assert.match(copy, /步行 15 分钟/);
+        assert.match(copy, /乘车船等交通 15–30 分钟/);
+        assert.doesNotMatch(copy, /useDay|内部调查/);
+      }
+      return;
+    }
     if (scenario === "arithmetic question") {
       assert.equal(counts.web, 0);
       assert.equal(result.files.length, 1);
@@ -307,11 +318,29 @@ try {
     assert.equal(guide.schemaVersion, 3);
     assert.deepEqual(guide.groups[0].selected, ["walk"]);
     assert.doesNotMatch(JSON.stringify(guide), /BODY_|"quote"|NOT_AN_ORIGINAL|expectation/);
+    if (scenario === "traffic study corrected pointers") {
+      assert.match(model.join(" "), /本次修改未能完整应用/);
+      assert.deepEqual(guide.groups[0].selected, ["walk"]);
+      return;
+    }
+    if (scenario === "traffic study masked wording") {
+      const prompt = model.find((m) => m.includes("待重写"));
+      assert.ok(prompt);
+      assert.doesNotMatch(prompt, /PRIVATE-X|确认客栈抵达条件/);
+      assert.equal(guide.intro, "早到湖边，晚间步行回房");
+      assert.doesNotMatch(JSON.stringify(guide), /PRIVATE-X|待重写/);
+      return;
+    }
+    if (scenario === "traffic study revision") {
+      assert.equal(guide.intro, "早到湖边，晚间步行回房");
+      assert.doesNotMatch(model.at(-2), /recheck|确认客栈抵达条件/);
+      return;
+    }
     if (scenario === "traffic study") {
       assert.equal(counts.web, 3);
       assert.equal(guide.groups.length, 2);
-      assert.match(guide.groups[0].advice, /离场至客栈还需预留 15 分钟/);
-      assert.match(guide.groups[1].advice, /离场至车站还需预留 30 分钟/);
+      assert.match(guide.groups[0].advice, /活动结束至客栈还需预留 15 分钟/);
+      assert.match(guide.groups[1].advice, /活动结束至车站还需预留 30 分钟/);
       assert.deepEqual(
         guide.sources.map((s) => s.id),
         ["s2"],
@@ -324,6 +353,19 @@ try {
       );
       assert.equal(plan.study.days[1].support[0].sourceId, "s2");
       assert.doesNotMatch(JSON.stringify(guide), /备查公告|内部调查|openChecks|resolves/);
+      return;
+    }
+    if (scenario === "traffic incremental repairs") {
+      assert.equal(counts.web, 2);
+      assert.match(model[6], /首选重复或跨组/);
+      assert.match(model[11], /引用前须在本轮/);
+      assert.match(model[11], /说明返程/);
+      assert.equal(guide.title, "青湾步道和返程");
+      assert.equal(guide.intro, "沿岸拍摄，留足返程时间");
+      assert.deepEqual(
+        guide.sources.map(({ id }) => id),
+        ["s1"],
+      );
       return;
     }
     if (scenario === "traffic restored reference") {
@@ -564,6 +606,42 @@ try {
       "saved",
       routePrompt,
     );
+    // Each correction uses the immediately preceding candidate. A missing
+    // read still blocks the repair, even with every citation unchanged.
+    const broken = structuredClone(byBusDraft);
+    broken.groups[0].selected = ["broken"];
+    const patch = (path, value) => ({ changes: [{ path, value }] });
+    const incremental = [
+      ...initial,
+      firstPage,
+      broken,
+      firstPage,
+      patch("/groups/0/selected", ["walk"]),
+      firstPage,
+      { ...transportReview, issues: ["请说明返程"] },
+      patch("/intro", "沿岸拍摄，留足返程时间"),
+    ];
+    await replay(
+      "traffic incremental repairs",
+      [
+        ...incremental,
+        firstPage,
+        patch("/title", "青湾步道和返程"),
+        firstPage,
+        transportReview,
+        keep,
+      ],
+      120,
+      "saved",
+      routePrompt,
+    );
+    await replay(
+      "traffic invalid patch on otherwise valid draft",
+      [...incremental, firstPage, patch("/title/0", "青")],
+      120,
+      "needs_revision",
+      routePrompt,
+    );
     // Follow an unread lead after discovery. A successful study must
     // refresh the index without lending its receipt to the author.
     const overnight = structuredClone(byBusDraft);
@@ -646,6 +724,203 @@ try {
       [...approach, readSecond, overnight, readSecond, reviewBoth, keep],
       120,
       "saved",
+      weekendPrompt,
+    );
+    // The timetable stage may contribute times, never the final author's
+    // receipts. References are all-or-nothing across adjacent days.
+    const scheduled = [
+      ...approach.slice(0, -1),
+      { ...approach.at(-1), unresolved: ["接驳班次仍需确认"] },
+      readSecond,
+      {
+        days: [
+          {
+            day: 1,
+            from: "湖岸",
+            to: "客栈",
+            trialStart: "17:00",
+            steps: [
+              ["activity", "水边拍倒影", 20, 20],
+              ["walking", "沿岸返回客栈", 15, 15],
+              ["rest", "晚餐与睡眠", 600, 620],
+            ],
+            gate: { check: "核实步道夜间能否通行", fallback: "封闭则提前返回客栈，放弃晚景" },
+          },
+          {
+            day: 2,
+            from: "客栈",
+            to: "车站",
+            trialStart: "08:00",
+            steps: [["transit", "接驳回站", 15, 30]],
+            gate: {
+              check: "向客栈确认接驳班次",
+              fallback: "停运则不采用这套路线，需要更改返程安排",
+            },
+          },
+        ],
+      },
+    ];
+    const copy = {
+      decision: "conditional",
+      title: "湖岸过夜",
+      conclusion: "先核对接驳，未确认请勿出发。",
+      options: [
+        {
+          useDay: 1,
+          name: "湖岸",
+          tradeoff: "沿岸等风停再拍倒影，步行回客栈。",
+          condition: "确认步道开放。",
+          facts: [],
+        },
+        {
+          useDay: 2,
+          name: "回程",
+          tradeoff: "接驳回站，减少步行。",
+          condition: "须核对当日接驳。",
+          facts: [{ ...leg.fact, sourceId: "s2" }],
+        },
+      ],
+      next: "核实接驳再安排行程。",
+    };
+    const accept = {
+      ...transportReview,
+      checks: [
+        {
+          id: need.id,
+          outcome: "fulfilled",
+          evidence: [{ target: "option-1", quote: "沿岸等风停再拍倒影" }],
+        },
+        {
+          id: "return",
+          outcome: "gap",
+          evidence: [{ target: "option-2", quote: "须核对当日接驳" }],
+        },
+      ],
+    };
+    await replay(
+      "traffic study clock wrong day",
+      [...scheduled, readSecond, { ...copy, options: copy.options.toReversed() }],
+      120,
+      "needs_revision",
+      weekendPrompt,
+    );
+    await replay(
+      "traffic study clock unread",
+      [...scheduled, copy, { changes: [] }, { changes: [] }],
+      120,
+      "needs_revision",
+      weekendPrompt,
+    );
+    await replay(
+      "traffic study clock",
+      [...scheduled, readSecond, copy, readSecond, accept],
+      120,
+      "saved",
+      weekendPrompt,
+    );
+    const miss = structuredClone(overnight);
+    miss.groups[0].selected = ["missing"];
+    const fixes = [...approach, readSecond, miss, readSecond, patch("/groups/0/unknown", ["walk"])];
+    const restore = patch("/groups/0/selected", ["walk"]);
+    await replay(
+      "traffic study corrected pointers",
+      [...fixes, readSecond, restore, readSecond, reviewBoth, keep],
+      120,
+      "saved",
+      weekendPrompt,
+    );
+    await replay(
+      "traffic study corrected pointers unread",
+      [...fixes, restore],
+      120,
+      "needs_revision",
+      weekendPrompt,
+    );
+    const followup = [
+      ...approach,
+      readSecond,
+      overnight,
+      readSecond,
+      { ...reviewBoth, issues: ["解释抵达时间"] },
+      readSecond,
+      { changes: [{ path: "/intro", value: "提前动身" }] },
+      readSecond,
+      { ...reviewBoth, issues: ["确认客栈抵达条件"] },
+    ];
+    const rejected = followup.slice(0, -4);
+    for (const [name, attempt] of [
+      ["empty correction", [readSecond, { changes: [] }]],
+      ["same field", [readSecond, patch("/title", overnight.title)]],
+      ["technical correction reverts", [patch("/title", "暂存"), readSecond, overnight]],
+      ["unchanged full draft", [readSecond, overnight]],
+    ]) {
+      await replay(
+        "traffic study " + name,
+        [...rejected, ...attempt],
+        120,
+        "needs_revision",
+        weekendPrompt,
+      );
+    }
+    await replay(
+      "traffic study reverts to first draft",
+      [...followup, readSecond, overnight],
+      120,
+      "needs_revision",
+      weekendPrompt,
+    );
+    const update = { changes: [{ path: "/intro", value: "早到湖边，晚间步行回房" }] };
+    for (const intro of [overnight.intro, "提前动身"]) {
+      await replay(
+        "traffic study edition restores " + intro,
+        [...followup, readSecond, update, readSecond, reviewBoth, { ...keep, intro }],
+        120,
+        "needs_revision",
+        weekendPrompt,
+      );
+    }
+    const flagged = [...followup, readSecond, patch("/intro", "订单号 PRIVATE-X")];
+    await replay(
+      "traffic study masked wording",
+      [...flagged, readSecond, update, readSecond, reviewBoth, keep],
+      120,
+      "saved",
+      weekendPrompt,
+    );
+    for (const [label, fixes] of [
+      ["unread", [update]],
+      ["wrong path", [readSecond, patch("/title", "新标题")]],
+      ["empty", [readSecond, { changes: [] }]],
+      ["still private", [readSecond, patch("/intro", "订单号 PRIVATE-Y")]],
+      ["rejected", [readSecond, update, readSecond, { ...reviewBoth, issues: ["未解决条件"] }]],
+    ]) {
+      await replay(
+        "traffic study wording " + label,
+        [...flagged, ...fixes],
+        120,
+        "needs_revision",
+        weekendPrompt,
+      );
+    }
+    await replay(
+      "traffic study revision",
+      [...followup, readSecond, update, readSecond, reviewBoth, keep],
+      120,
+      "saved",
+      weekendPrompt,
+    );
+    await replay(
+      "traffic study unchanged",
+      [...followup, readSecond, { changes: [] }],
+      120,
+      "needs_revision",
+      weekendPrompt,
+    );
+    await replay(
+      "traffic study rejected",
+      [...followup, readSecond, update, readSecond, { ...reviewBoth, issues: ["未解决条件"] }],
+      120,
+      "needs_revision",
       weekendPrompt,
     );
     // Spend all four exploration requests before the proposal. Only a new
