@@ -234,6 +234,23 @@ export async function discovery({
   assert.equal(unresolved.outcome.value.data.publication, undefined);
   assert.match(requests.at(-1), /回程班次未知/);
   assert.equal(replies.length, 0);
+  const reject = { ...ok, issues: ["内部审核意见，不得显示"] };
+  replies.push(
+    { requests: initial.requests.map((n) => ({ ...n, open: false })) },
+    route,
+    unknown,
+    conditional,
+    reject,
+    conditional,
+    reject,
+  );
+  const withheld = (await run("main", "--prompt", prompt + "，坐火车，第二天全程不超过300分钟"))
+    .result.outcome;
+  assert.equal(withheld.value.data.status, "needs_revision");
+  assert.deepEqual(withheld.files, []);
+  assert.match(withheld.value.data.issues.join(), /首末班.*夜间返房.*只比较方向/);
+  assert.doesNotMatch(JSON.stringify(withheld.value), /内部审核意见/);
+  assert.equal(replies.length, 0);
   await run("online", "--prompt", "disable");
   await manage("clear");
   console.log(

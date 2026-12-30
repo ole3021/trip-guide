@@ -409,8 +409,21 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
   })
   .step("examineRepair", audit, { input: (v) => v.packet })
   .step("reassessment", verdict, {
-    output: (issues) =>
-      issues.length ? ["部分旅行要求或依据仍无法核实，请检查所选体验与限制。"] : [],
+    output: (issues, { steps }) => {
+      if (!issues.length) return [];
+      // Keep private reviewer text local. Offer a concrete next step for
+      // unresolved journey conditions without presenting a rejected route.
+      const brief = steps.current!.brief;
+      if (brief.conditional?.length && brief.mode !== "free") {
+        const overnight = (brief.dayCount ?? brief.dates.length) > 1;
+        return [
+          "仍无法确认全程衔接，未交付。请核对出行日期、抵离时限和首末班或通行窗口。" +
+            (overnight ? "还需核对住宿点、夜间返房和次日出发条件。" : "") +
+            "可带上已知条件重新规划，或先要求只比较方向和待核事项。",
+        ];
+      }
+      return ["部分旅行要求或依据仍无法核实，请检查所选体验与限制。"];
+    },
     input: (result, { steps }) => ({
       reviewer: "examineRepair",
       result,

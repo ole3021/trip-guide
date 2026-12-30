@@ -846,7 +846,7 @@ try {
     port: server.address().port,
   });
   console.log(
-    "Verified three sample Runs, eighteen main Runs, preference controls and " +
+    "Verified three sample Runs, nineteen main Runs, preference controls and " +
       requests.length +
       " scripted replies.",
   );
