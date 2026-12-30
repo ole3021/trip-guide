@@ -20,8 +20,13 @@ export function gateLines(timing?: Input<Timing>) {
 
 // Even without clocks, consecutive events give a measurable feasibility test.
 // A bounded subtotal is never presented as a bound on an unverified wait.
-function eventBudgets({ steps, from, to }: Input<Timing>) {
+function eventBudgets({ steps, from, to }: Input<Timing>, restStart: number) {
   if (!steps.some((s) => s.anchor)) return [];
+  // An overnight stay can dwarf the journey back. Split at the first
+  // trailing rest without guessing an arrival time or changing any step.
+  const boundary = (index: number) =>
+    steps[index]?.anchor ?? (index === restStart ? "末段餐休开始" : undefined);
+  const end = restStart < steps.length ? to + "（餐休结束）" : to;
   const lines: string[] = [];
   let previous = steps[0]?.anchor ?? from;
   let start = 0;
@@ -32,7 +37,7 @@ function eventBudgets({ steps, from, to }: Input<Timing>) {
     low += s.minMinutes;
     high += s.maxMinutes ?? s.minMinutes;
     open ||= s.maxMinutes === null;
-    const next = i === steps.length - 1 ? to : steps[i + 1]?.anchor;
+    const next = i === steps.length - 1 ? end : boundary(i + 1);
     if (!next) continue;
     lines.push(
       previous +
@@ -44,7 +49,7 @@ function eventBudgets({ steps, from, to }: Input<Timing>) {
     );
     // The end of an activity is often earlier than packing up or leaving.
     // Carry all intervening segments to the next actual milestone.
-    if (steps[i + 1]?.anchor) {
+    if (i + 1 < steps.length) {
       const remaining = steps.slice(start, i + 1);
       for (const [j, step] of remaining.entries()) {
         if (step.category !== "activity" || j === remaining.length - 1) continue;
@@ -240,6 +245,8 @@ export function evaluateTiming(brief: Input<Brief>, timing: Input<Timing>) {
       : status === "conditional"
         ? "衔接有风险"
         : "按输入试算";
+  let restStart = steps.length;
+  while (restStart > 0 && steps[restStart - 1]!.category === "rest") restStart--;
   const prefix = brief.mode === "day" ? "第 " + day + " 天 · " : "";
   lines.unshift(
     prefix +
@@ -248,7 +255,7 @@ export function evaluateTiming(brief: Input<Brief>, timing: Input<Timing>) {
       timing.to +
       " · " +
       title +
-      " · 全程用时 " +
+      (restStart < steps.length ? " · 全程用时（含末段餐休） " : " · 全程用时 ") +
       duration(lower, upper),
   );
   const subtotals = categorySummary(timing.steps);
@@ -292,7 +299,7 @@ export function evaluateTiming(brief: Input<Brief>, timing: Input<Timing>) {
       );
     lines.push("- " + parts.join(" · "));
   }
-  lines.push(...eventBudgets(timing), ...gateLines(timing));
+  lines.push(...eventBudgets(timing, restStart), ...gateLines(timing));
   return {
     lines,
     issues,

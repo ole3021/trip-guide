@@ -41,7 +41,7 @@ export function renderGuide(guide: Guide) {
   lines.push(
     guide.intro,
     "",
-    "可以换、加、跳过，也可以把一天留空。删去安排不会取消预约，时间不会自动顺延。余票、座位、天气与临时调整请向现场或官方确认。",
+    "如需调整，请保留已确认的预约和必要安排，重新核对交通、时间和入场条件。删去安排不会取消预约，时间不会自动顺延。余票、座位、天气与临时调整请向现场或官方确认。",
     "",
   );
   if (guide.preparation.length || guide.gaps.length) lines.push("## 出发前", "");

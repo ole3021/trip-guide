@@ -523,3 +523,41 @@ test("a cutoff after an activity includes meals and packing before the next even
     /制作结束 → 开船 · 后续全部环节 下限 40 分钟，上限待核/,
   );
 });
+
+test("a final rest is separate from returning, even with an open wait before it", () => {
+  const r = conditional();
+  r.brief.limits = [];
+  const t = time(r);
+  t.steps = [
+    {
+      label: "观演",
+      anchor: "开场",
+      category: "activity",
+      basis: "estimate",
+      minMinutes: 60,
+      maxMinutes: 60,
+    },
+    { label: "等车", category: "waiting", basis: "unknown", minMinutes: 0, maxMinutes: null },
+    { label: "返回", category: "transit", basis: "estimate", minMinutes: 20, maxMinutes: 30 },
+    { label: "用餐", category: "rest", basis: "estimate", minMinutes: 30, maxMinutes: 40 },
+    { label: "休息", category: "rest", basis: "estimate", minMinutes: 90, maxMinutes: 90 },
+  ];
+  const { lines, metrics } = evaluateTiming(r.brief, t);
+  const text = lines.join("\n");
+  assert.match(text, /开场 → 末段餐休开始 · 分段预算 80–90 分钟，另加待核/);
+  assert.match(text, /末段餐休开始 → 西码头（餐休结束） · 分段预算 120–130 分钟/);
+  assert.match(text, /全程用时（含末段餐休） 下限 200 分钟，上限待核/);
+  assert.equal(metrics.upper, null);
+  t.steps[3]!.anchor = "开饭";
+  const anchored = evaluateTiming(r.brief, t).lines.join("\n");
+  assert.match(anchored, /开场 → 开饭/);
+  assert.doesNotMatch(anchored, /末段餐休开始/);
+  t.steps.push({
+    label: "离开",
+    category: "walking",
+    basis: "estimate",
+    minMinutes: 5,
+    maxMinutes: 5,
+  });
+  assert.doesNotMatch(evaluateTiming(r.brief, t).lines.join("\n"), /餐休结束|含末段餐休/);
+});
