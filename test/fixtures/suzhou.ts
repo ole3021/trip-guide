@@ -1,5 +1,7 @@
-import { matchCity, type Gazetteer } from "./gazetteer.ts";
-import type { Review } from "./contract.ts";
+import { matchCity, type Gazetteer } from "../../src/gazetteer.ts";
+import { versionGuide } from "../../src/deliver.ts";
+import { projectGuide } from "../../src/projection.ts";
+import type { Review } from "../../src/contract.ts";
 
 const sources = [
   {
@@ -569,3 +571,13 @@ export const suzhou: Review = {
   ...example,
   points: matchCity(example.draft.places, example.brief.overview, gazetteer),
 };
+
+// Retain the v3 reader's simulated booking fixture outside the Loom build.
+export function historicalGuide(review: Review) {
+  const guide = projectGuide(review);
+  guide.example = true;
+  for (const arrangement of guide.arrangements) {
+    if (arrangement.booking) arrangement.booking.basis = "simulated";
+  }
+  return versionGuide(guide);
+}

@@ -11,7 +11,6 @@ import {
 import { choicesFor } from "./guide.ts";
 import { projectGuide } from "./projection.ts";
 import { safeText } from "./public.ts";
-import { automatic, publicationSchema } from "./publication.ts";
 import { timingLines } from "./decision-timing.ts";
 import { checkDocument } from "./validate.ts";
 
@@ -22,14 +21,16 @@ export const resultSchema = outcomeSchema(
     status: z.enum(["saved", "needs_revision"]),
     issues: z.array(z.string()),
     version: z.string().optional(),
-    publication: publicationSchema.optional(),
   }),
 );
 
-export function assemble(review: Review, example = false): Guide {
-  const data = projectGuide(review, example);
+export function versionGuide(data: Omit<Guide, "version">): Guide {
   const version = createHash("sha256").update(JSON.stringify(data)).digest("hex");
   return { ...data, version };
+}
+
+export function assemble(review: Review): Guide {
+  return versionGuide(projectGuide(review));
 }
 
 const range = (time: { start: string; end: string }) => time.start + "–" + time.end;
@@ -203,11 +204,9 @@ export function needsRevision(diagnostics: string[]) {
 
 export async function deliver(
   review: EditorialReview,
-  context: Pick<CodeContext, "runId" | "signal"> &
-    Partial<Pick<CodeContext, "storage" | "startedAt">> & {
-      fs: Pick<FileApi, "stat" | "write" | "read">;
-    },
-  example = false,
+  context: Pick<CodeContext, "runId" | "signal"> & {
+    fs: Pick<FileApi, "stat" | "write" | "read">;
+  },
 ) {
   const issues = checkDocument(review);
   if (issues.length) return needsRevision(issues);
@@ -249,7 +248,7 @@ export async function deliver(
       (review.research.gaps.length ? "部分资料待确认。" : "");
     version = createHash("sha256").update(content).digest("hex");
   } else {
-    const guide = assemble({ ...review, draft }, example);
+    const guide = assemble({ ...review, draft });
     if (!guideSchema.safeParse(guide).success)
       return needsRevision(["静态指南字段或关联无效，请检查时间、来源、地图与安排。"]);
     version = guide.version;
@@ -278,21 +277,6 @@ export async function deliver(
       throw new Error("交付路径已有不同内容，已保留原文件。请另开一次运行。");
     }
   }
-  const { storage, startedAt } = context;
-  const online =
-    !example && !("decision" in draft) && storage && startedAt
-      ? await automatic(
-          { ...context, storage, startedAt },
-          review.words ?? [],
-          root + "guide.json",
-          version,
-        )
-      : undefined;
-  if (online) {
-    summary += " " + online.summary;
-    if (online.data.status === "failed")
-      summary += " 本地指南已保留，可用 online 的 publish 命令重试。";
-  }
   return outcome({
     summary,
     items: files.map(({ path, label }) => ({ path, label, text: path })),
@@ -300,7 +284,6 @@ export async function deliver(
       status: "saved" as const,
       version,
       issues: [] as string[],
-      ...(online && { publication: online.data }),
     },
   });
 }

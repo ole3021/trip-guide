@@ -3,21 +3,21 @@ import test from "node:test";
 import { checkCommitments, checkGuide } from "../src/validate.ts";
 import { safeText } from "../src/research.ts";
 import { assemble, renderGuide } from "../src/deliver.ts";
-import { suzhou } from "../src/suzhou.ts";
+import { suzhou } from "./fixtures/suzhou.ts";
 
-test("tea changes with the question and a hint cannot overrule this trip", () => {
+test("tea advice follows the latest request in the current trip", () => {
   const r = structuredClone(suzhou);
   const a = r.draft.activities.find((a) => a.id === "break")!;
   assert.doesNotMatch(JSON.stringify(a), /低消|最低消费|续水|合点|机位|点曲/);
   a.notes[0]!.body = "问问两人合点一壶的总价。";
   assert.match(checkGuide(r).join(" "), /比价/);
-  r.topics = ["茶座总价 计费规则"];
+  r.words = ["帮我比较喝茶的总价"];
   assert.deepEqual(checkGuide(r), []);
   r.words = ["喝茶本来想省钱", "这次不用比价，想问能否付费点曲"];
   assert.match(checkGuide(r).join(" "), /比价/);
   a.notes[0]!.body = "能否点曲？先问按桌还是按段收费。";
   assert.deepEqual(checkGuide(r), []);
-  assert.doesNotMatch(renderGuide(assemble(r)), /本来想省钱|茶座总价 计费规则/);
+  assert.doesNotMatch(renderGuide(assemble(r)), /本来想省钱|不用比价/);
   a.notes[0]!.body = "可以点曲，免费续水。";
   assert.match(checkGuide(r).join(" "), /服务未经证实/);
   a.notes[0]!.body = "每段 120 元。";

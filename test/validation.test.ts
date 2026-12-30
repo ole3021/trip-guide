@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { CodeContext, JsonValue, StorageApi } from "@intloom/loom-sdk";
-import { suzhou } from "../src/suzhou.ts";
+import { suzhou } from "./fixtures/suzhou.ts";
 import { checkDocument } from "../src/validate.ts";
 import { canReview, prepareValidation, validateTrip, validationReport } from "../src/validation.ts";
 

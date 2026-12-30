@@ -2,17 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 // Reuse the CLI harness and check the actual questions, not just model prompts.
-export async function discovery({
-  run,
-  cli,
-  replies,
-  requests,
-  draft,
-  approved,
-  unchanged,
-  manage,
-  port,
-}) {
+export async function discovery({ run, cli, replies, requests, draft, approved, unchanged }) {
   const start = requests.length;
   const prompt = "上海出发两天，想放松，主要拍照，给我建议";
   const initial = { requests: [{ id: "photo", quote: "拍照", open: true }] };
@@ -96,13 +86,6 @@ export async function discovery({
     checks: [...approved.checks, { id: "travel", outcome: "respected", evidence: [] }],
     issues: [],
   };
-  const enable = await run(
-    "online",
-    "--prompt",
-    "enable http://127.0.0.1:" + port + " Asia/Shanghai",
-  );
-  assert.equal(enable.result.outcome.value.data.enabled, true);
-  await manage("enable");
   replies.push(
     initial,
     brief,
@@ -128,23 +111,22 @@ export async function discovery({
     await cli("answer", questionId, "--text", answer);
     return (await cli("wait", id)).result;
   }
-  const { runId } = await run("main", "--prompt", prompt);
+  const { runId } = await run("--prompt", prompt);
   await respond(runId, "都不去，去过了，往南，2A", /2A · 只自驾/);
   await respond(runId, "A", /A · 湖面倒影/);
   await respond(runId, "改坐火车", /停车会挤占时间/);
   const result = await respond(
     runId,
-    "以后摄影都优先讲机位，/private 限本次，订单号 PRIVATE-FOUR",
+    "想拍湖面倒影，订单号 PRIVATE-FOUR",
     /保留哪些拍摄细节/,
     true,
   );
   assert.equal(result.outcome.value.data.status, "saved", JSON.stringify(result.outcome.value));
-  assert.equal(result.outcome.value.data.publication, undefined);
-  assert.deepEqual((await manage("show")).preferences, []);
   const model = requests.slice(start);
   assert.equal(model.length, 14);
   assert.doesNotMatch(model.join(""), /PRIVATE-FOUR/);
   const audit = model.at(-2);
+  assert.match(audit, /想拍湖面倒影/);
   assert.match(audit, /turn-4/);
   assert.match(audit, /都不去，去过了/);
   assert.match(audit, /needs.travel.expectation/);
@@ -176,14 +158,13 @@ export async function discovery({
     replies.push(initial, brief, again);
     for (let i = 0; i < limit; i++) replies.push(brief, again);
     replies.push(draft, conditional, gap);
-    const { runId } = await run("main", "--prompt", prompt);
+    const { runId } = await run("--prompt", prompt);
     let end;
     for (let i = 0; i < limit; i++)
       end = await respond(runId, limit === 1 ? "/stop" : "第" + (i + 1) + "次还没想好", /想拍哪里/);
     assert.equal(end.outcome.value.data.status, "saved", JSON.stringify(end.outcome.value));
     assert.equal(end.outcome.files.length, 1);
     assert.match(end.outcome.files[0].path, /guide\.md$/);
-    assert.equal(end.outcome.value.data.publication, undefined);
     assert.match(await readFile(end.outcome.files[0].path, "utf8"), /条件化建议.*关键前提/);
     assert.match(requests.at(-1), limit === 1 ? /\/stop/ : /第6次还没想好/);
     assert.match(requests.at(-2), /conditional_only/);
@@ -295,11 +276,10 @@ export async function discovery({
     timed,
     ok,
   );
-  const runRoute = await run("main", "--prompt", prompt + "，坐火车，第二天全程不超过300分钟");
+  const runRoute = await run("--prompt", prompt + "，坐火车，第二天全程不超过300分钟");
   const unresolved = await respond(runRoute.runId, "删掉次要项目", /490.*300/);
   assert.equal(unresolved.outcome.value.data.status, "saved");
   assert.equal(unresolved.outcome.files.length, 1);
-  assert.equal(unresolved.outcome.value.data.publication, undefined);
   const { content } = JSON.parse(requests.at(-2)).input.find((part) => part.role === "user");
   const planned = JSON.parse(typeof content === "string" ? content : content[0].text).brief;
   assert.deepEqual(planned.openChecks, [{ day: 2, condition: unknown.outline[1].criticalUnknown }]);
@@ -325,16 +305,14 @@ export async function discovery({
     timed,
     reject,
   );
-  const withheld = (await run("main", "--prompt", prompt + "，坐火车，第二天全程不超过300分钟"))
+  const withheld = (await run("--prompt", prompt + "，坐火车，第二天全程不超过300分钟"))
     .result.outcome;
   assert.equal(withheld.value.data.status, "needs_revision");
   assert.deepEqual(withheld.files, []);
   assert.match(withheld.value.data.issues.join(), /首末班.*夜间返房.*只比较方向/);
   assert.doesNotMatch(JSON.stringify(withheld.value), /内部审核意见/);
   assert.equal(replies.length, 0);
-  await run("online", "--prompt", "disable");
-  await manage("clear");
   console.log(
-    "Verified four-turn changes, private resume, refusal, final answer, return conflict and conditional advice.",
+    "Verified four-turn changes, redaction after restart, refusal, final answer, return conflict and conditional advice.",
   );
 }

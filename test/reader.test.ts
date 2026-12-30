@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { briefSchema, guideSchema, type Guide, type Review } from "../src/contract.ts";
 import { assemble, deliver, renderGuide } from "../src/deliver.ts";
-import { suzhou } from "../src/suzhou.ts";
+import { historicalGuide, suzhou } from "./fixtures/suzhou.ts";
 import { checkGuide } from "../src/validate.ts";
 
 test("the exported rule includes the same inferred admission bounds as the scheduler", () => {
@@ -20,7 +20,7 @@ test("the exported rule includes the same inferred admission bounds as the sched
 });
 
 test("a standalone reader rejects invalid relationships using only public fields", () => {
-  const sample = JSON.stringify(assemble(suzhou, true));
+  const sample = JSON.stringify(historicalGuide(suzhou));
   const changes: Record<string, (g: Guide) => void> = {
     "obsolete schema": (g) => Object.assign(g, { schemaVersion: 2 }),
     "private credentials": (g) => (g.intro = "订单号 PRIVATE-123"),

@@ -12,7 +12,6 @@ import { canReview, prepareValidation } from "./validation.ts";
 type Proposal = {
   brief: Brief;
   trip: Conversation;
-  topics: string[];
   draft: EditorialReview["draft"];
 };
 
@@ -87,11 +86,10 @@ export const checkOffer = code({
 // Only Code hydrates all originals. Planning and review have separate, per-step read receipts.
 export const review = code({
   async fn(input: Proposal & { author: string; approved?: Draft }, context) {
-    const { trip, brief, topics, draft, author, approved } = input;
+    const { trip, brief, draft, author, approved } = input;
     const research = await loadResearch(context, draft);
     const candidate = {
       brief,
-      topics,
       draft,
       research,
       notes: [...trip.notes],

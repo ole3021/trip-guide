@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { clean, publicSource, readRequest, researchTrip, safeText } from "../src/research.ts";
-import { suzhou } from "../src/suzhou.ts";
+import { suzhou } from "./fixtures/suzhou.ts";
 
 test("counted lodging options remain public while home disclosures stay private", () => {
   assert.equal(safeText("比较两家住宿的停车和行李方案。"), true);
@@ -227,16 +227,16 @@ test("the second pass follows the chosen alternative, keeps source IDs and skips
   assert.equal(deep.pages[0]?.url, initial.pages[0]?.url);
 });
 
-test("privacy control survives redaction in the same clause", async () => {
+test("the stop request survives redaction in the same clause", async () => {
   const request = await readRequest(
-    { prompt: "/private 订单号 SECRET。以后喝茶都喜欢安静。" },
+    { prompt: "/stop 订单号 SECRET。想安静喝茶。" },
     {
       async read() {
         throw Error("unexpected read");
       },
     },
   );
-  assert.match(request.prompt, /^\/private /);
+  assert.match(request.prompt, /^\/stop /);
   assert.doesNotMatch(request.prompt, /SECRET/);
 });
 
@@ -330,16 +330,16 @@ test("reserve first checks for each delegated decision and account for overflow"
   );
 });
 
-test("remove traveler and messaging labels before planning and preserve per-trip opt-out", async () => {
+test("remove traveler and messaging labels before planning and preserve the destination", async () => {
   const { prompt, notes } = await readRequest(
-    { prompt: "/private 旅客姓名：测试甲。杭州散步", files: ["/notes.md"] },
+    { prompt: "旅客姓名：测试甲。杭州散步", files: ["/notes.md"] },
     {
       async read() {
         return "拍照（微信号：example_visitor），Guest Name: Alex Example，护照：Ｅ１２３４５６７８。";
       },
     },
   );
-  assert.match(prompt, /^\/private .*杭州散步/);
+  assert.match(prompt, /杭州散步/);
   assert.match(notes[0]!, /拍照/);
   assert.doesNotMatch(JSON.stringify({ prompt, notes }), /测试甲|visitor|Alex|１２３４５/);
 });
