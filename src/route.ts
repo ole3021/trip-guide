@@ -86,6 +86,8 @@ export function routeAdvice(route: Input<Route>, draft: Input<Draft>) {
   const lines = [
     "原路线 " + route.start + " → " + route.end + "。调整活动后需重新核对交通和时间。",
   ];
+  if (route.legs.some((leg) => leg.notBefore))
+    lines.push("首班前到达须等候。能推迟出发时可减少等候，提前结束上一项不能让首班提前。");
   function activityName(id: string) {
     const key = draft.arrangements.find((a) => a.id === id)?.activityId;
     return draft.activities.find((a) => a.id === key)?.name;
@@ -95,6 +97,7 @@ export function routeAdvice(route: Input<Route>, draft: Input<Draft>) {
     const basis = leg.basis === "unknown" ? "条件待核，暂留" : "预计";
     const anchor = leg.before ? activityName(leg.before) + "前，" : "";
     const note = [
+      leg.notBefore && "最早 " + leg.notBefore + " 出发",
       leg.departBy && "最晚 " + leg.departBy + " 出发",
       leg.condition,
       leg.check,
@@ -150,23 +153,34 @@ export function routeFindings(
   // Historical examples predate request and routes. Generated briefs always specify request.
   if (brief.request !== "guide" && !draft.routes) return;
   // Summaries can repeat a published time, but must match a checked leg.
-  // A last departure is also a constraint on that exact leg's simulation.
+  // First and last departures constrain this exact leg's simulation.
   function checkTimes(texts: string[], legs: Route["legs"], objects: string[], detail = false) {
     const references =
       brief.mode === "free"
-        ? draft.activities.flatMap((a) => a.facts.map((fact) => ({ fact, departBy: undefined })))
+        ? draft.activities.flatMap((a) =>
+            a.facts.map((fact) => ({ fact, notBefore: undefined, departBy: undefined })),
+          )
         : legs;
+    const first =
+      /首班|第一班|最早(?:\s*\d{1,2}:\d{2}\s*)?(?:出发|发车|开行)|first (?:bus|train|shuttle)|earliest departure/iu;
     const last = /末班|最后一班|last (?:bus|train|shuttle)/iu;
-    for (const part of texts.flatMap((text) =>
-      text.split(/[。；;\n]|[，,](?=\s*(?:首班|末班|最后一班|first |last ))/iu),
-    )) {
-      const lastService = last.test(part);
-      if (!lastService && !transportSchedule.test(part)) continue;
-      for (const time of clockText(part).match(/\d\d:\d\d/gu) ?? []) {
+    for (const part of texts.flatMap((text) => clockText(text).split(/[。；;\n]/u))) {
+      const firstAt = part.search(first);
+      const lastAt = part.search(last);
+      if (firstAt < 0 && lastAt < 0 && !transportSchedule.test(part)) continue;
+      const times = part.match(/\d\d:\d\d/gu) ?? [];
+      for (const [i, time] of times.entries()) {
+        // A source can state both boundaries in one sentence, in either order.
+        const firstService =
+          firstAt >= 0 && (lastAt < 0 || i === (firstAt < lastAt ? 0 : times.length - 1));
+        const lastService =
+          lastAt >= 0 && (firstAt < 0 || i === (lastAt < firstAt ? 0 : times.length - 1));
         const matches = references.filter(
           ({ fact }) =>
             fact &&
-            (transportSchedule.test(fact.claim) || last.test(fact.claim)) &&
+            (transportSchedule.test(fact.claim) ||
+              first.test(fact.claim) ||
+              last.test(fact.claim)) &&
             sources.get(fact.sourceId)?.lookup !== "experience" &&
             clockText(fact.quote).includes(time) &&
             clockText(fact.claim).includes(time),
@@ -175,6 +189,13 @@ export function routeFindings(
           issue(
             detail ? "route_clock" : "route_timetable",
             "正式交通时刻须有对应原文，时间建议请与班次事实分开",
+            objects,
+            { time },
+          );
+        if (brief.mode !== "free" && firstService && !matches.some((l) => l.notBefore === time))
+          issue(
+            "route_first_service",
+            "首班时刻须保留在交通事实并用 notBefore 校验最早出发时间",
             objects,
             { time },
           );
@@ -267,6 +288,15 @@ export function routeFindings(
         objects,
         true,
       );
+      if (
+        leg.notBefore &&
+        (!fact ||
+          !clockText(fact.quote).includes(leg.notBefore) ||
+          !clockText(fact.claim).includes(leg.notBefore))
+      )
+        issue("route_first_service", "最早出发时刻须保留在交通事实及对应原文中", objects);
+      if (leg.notBefore && leg.departBy && leg.notBefore > leg.departBy)
+        issue("route_service_window", "同段最早出发不能晚于最晚出发", objects);
       if (
         leg.departBy &&
         (!fact ||

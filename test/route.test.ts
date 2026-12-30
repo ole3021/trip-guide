@@ -527,3 +527,203 @@ test("visible check, fallback and reduced-route text cannot bypass the source or
     assert.deepEqual(checkGuide(review), []);
   }
 });
+
+function firstService(review: Review, leg: Route["legs"][number], time: string) {
+  const quote = "接驳首班车 " + time + " 发车";
+  leg.basis = "source";
+  leg.notBefore = time;
+  leg.fact = { sourceId: "first-service", quote, claim: quote };
+  review.research.pages.push({
+    id: "first-service",
+    text: quote,
+    url: "https://example.org/first",
+    lookup: "reference",
+    retrievedAt: "2026-12-30T12:00:00Z",
+    truncated: false,
+  });
+}
+
+test("a first-service claim needs both a checked time and matching gate, hidden from reader v3", () => {
+  const review = trip();
+  review.brief.limits = [];
+  const leg = review.draft.routes![0]!.legs[0]!;
+  leg.check = "首班车 10:30 发车";
+  assert.match(checkGuide(review).join(), /正式交通时刻/);
+  firstService(review, leg, "10:30");
+  delete leg.notBefore;
+  assert.match(checkGuide(review).join(), /notBefore/);
+  leg.notBefore = "10:15";
+  assert.match(checkGuide(review).join(), /最早出发时刻/);
+  leg.notBefore = "10:30";
+  leg.departBy = "10:15";
+  assert.match(checkGuide(review).join(), /最早出发不能晚于/);
+  leg.departBy = "10:30";
+  assert.deepEqual(checkGuide(review), []);
+  const guide = guideSchema.parse(assemble(review));
+  assert.match(guide.groups[0]!.advice, /最早 10:30 出发/);
+  assert.doesNotMatch(JSON.stringify(guide), /"notBefore"|"departBy"|"routes"/);
+});
+
+test("ending the first visit earlier cannot release time before the first shuttle, including a cut or swap", () => {
+  const review = trip();
+  review.brief.limits = [{ available: { start: "08:00", end: "23:00" } }];
+  const route = review.draft.routes![0]!;
+  route.core = ["b"];
+  route.reduced!.omit = ["a"];
+  firstService(review, route.legs[0]!, "11:15");
+  const a = review.draft.arrangements[0]!;
+  a.alternatives = ["c"];
+  for (a.durationMinutes of [100, 30]) {
+    const report = validationReport(review);
+    assert.deepEqual(report.issues, []);
+    assert.deepEqual(report.totals[0], {
+      groupId: "visit",
+      durationMinutes: 450 + a.durationMinutes,
+      minDurationMinutes: 390 + a.durationMinutes,
+      walkingMinutes: 48,
+      transferMinutes: 330,
+      onsiteMinutes: 150 + a.durationMinutes,
+      reducedMinutes: 450,
+    });
+  }
+  review.brief.limits[0]!.available!.end = "18:44";
+  const misses = validationReport(review).issues.filter((i) => i.rule === "schedule_return_window");
+  assert.deepEqual(
+    misses.map((m) => m.facts.finish),
+    [1125, 1125, 1125],
+  );
+  assert.equal(misses[1]!.facts.reduced, true);
+  assert.equal(misses[2]!.facts.candidate, "c");
+});
+
+test("an opening gate before the first stop or after the last affects the full clock, not the onsite cap", () => {
+  const review = trip();
+  review.brief.limits = [
+    { available: { start: "08:00", end: "23:00" }, maxMinutes: 640 },
+    { scope: "onsite", maxMinutes: 250 },
+  ];
+  const route = review.draft.routes![0]!;
+  const approach = { ...travel("进村", 30), before: "a" };
+  route.legs.unshift(approach);
+  review.draft.arrangements[0]!.transferMinutes = 30;
+  firstService(review, approach, "09:00");
+  const report = validationReport(review);
+  assert.deepEqual(report.issues, []);
+  assert.equal(report.totals[0]!.durationMinutes, 580);
+  assert.equal(report.totals[0]!.onsiteMinutes, 250);
+  review.brief.limits[0]!.maxMinutes = 580;
+  assert.deepEqual(checkGuide(review), []);
+  review.brief.limits[0]!.available!.end = "18:39";
+  assert.match(checkGuide(review).join(), /返程超过/);
+  review.brief.limits[0]!.available!.end = "23:00";
+  route.legs.shift();
+  review.draft.arrangements[0]!.transferMinutes = 0;
+  review.research.pages = [];
+  firstService(review, route.legs[2]!, "14:00");
+  const back = validationReport(review);
+  assert.deepEqual(back.issues, []);
+  assert.equal(back.totals[0]!.durationMinutes, 550);
+  assert.equal(back.totals[0]!.onsiteMinutes, 250);
+  assert.equal(back.totals[0]!.reducedMinutes, 430);
+  review.brief.limits[0]!.available!.end = "17:59";
+  const misses = validationReport(review).issues.filter((i) => i.rule === "schedule_return_window");
+  assert.deepEqual(
+    misses.map((m) => m.facts.finish),
+    [1080, 1080],
+  );
+});
+
+test("a gated leg propagates waiting through the same connection to a last departure", () => {
+  const review = trip();
+  review.brief.limits = [{ available: { start: "08:00", end: "23:00" } }];
+  const route = review.draft.routes![0]!;
+  lastBus(review, route.legs[2]!, "14:00");
+  firstService(review, route.legs[1]!, "13:10");
+  const misses = validationReport(review).issues.filter((i) => i.rule === "schedule_departure");
+  assert.equal(misses.length, 2);
+  assert.equal(misses[0]!.facts.earliestDeparture, 850);
+  assert.equal(misses[0]!.facts.deadline, 840);
+  assert.equal(misses[1]!.facts.earliestDeparture, 850);
+  assert.equal(misses[1]!.facts.reduced, true);
+});
+
+test("a fixed previous start makes the wait unavoidable in both full and reduced elapsed budgets", () => {
+  const review = trip();
+  const date = "2027-05-08";
+  review.brief.dates = [date];
+  delete review.brief.dayCount;
+  review.draft.groups[0]!.date = date;
+  review.brief.limits = [{ date, available: { start: "08:00", end: "23:00" }, maxMinutes: 645 }];
+  const route = review.draft.routes![0]!;
+  firstService(review, route.legs[0]!, "11:15");
+  const a = review.draft.arrangements[0]!;
+  for (const [minutes, end] of [
+    [100, "09:40"],
+    [30, "08:30"],
+  ] as const) {
+    a.durationMinutes = minutes;
+    a.suggested = { start: "08:00", end };
+    const report = validationReport(review);
+    assert.deepEqual(report.issues, []);
+    assert.deepEqual(report.totals[0], {
+      groupId: "visit",
+      durationMinutes: 645,
+      minDurationMinutes: 585,
+      walkingMinutes: 48,
+      transferMinutes: 330,
+      onsiteMinutes: 345,
+      reducedMinutes: 525,
+    });
+  }
+  review.brief.limits[0]!.maxMinutes = 644;
+  assert.match(checkGuide(review).join(), /总时长超过/);
+});
+
+test("the same cited service can carry first and last departure boundaries in either order", () => {
+  for (const text of ["首班车 09:00，末班车 11:30", "11:30 末班车，09:00 首班车"]) {
+    const review = trip();
+    review.brief.limits = [{ available: { start: "08:00", end: "23:00" } }];
+    const leg = review.draft.routes![0]!.legs[0]!;
+    firstService(review, leg, "09:00");
+    leg.departBy = "11:30";
+    leg.fact!.claim = leg.fact!.quote = review.research.pages[0]!.text = text;
+    assert.deepEqual(checkGuide(review), []);
+    delete leg.notBefore;
+    assert.match(checkGuide(review).join(), /notBefore/);
+    leg.notBefore = "09:00";
+    delete leg.departBy;
+    assert.match(checkGuide(review).join(), /departBy/);
+  }
+});
+
+test("an area connection waits for the first departure and replays a later arrival after a swap", () => {
+  const review = trip();
+  review.brief.mode = "area";
+  delete review.brief.dayCount;
+  review.brief.limits = [{ available: { start: "08:00", end: "17:29" } }];
+  const group = review.draft.groups[0]!;
+  group.selected = ["a"];
+  group.pool = ["a", "c"];
+  review.draft.groups.push({ ...group, id: "next", pool: ["b"], selected: ["b"] });
+  const route = review.draft.routes![0]!;
+  route.groupId = "next";
+  delete route.reduced;
+  delete route.core;
+  review.draft.routes!.unshift({
+    groupId: "visit",
+    start: "入口",
+    end: "街市",
+    endAtLastStop: true,
+    legs: [],
+  });
+  firstService(review, route.legs[0]!, "10:00");
+  const misses = () =>
+    validationReport(review).issues.filter((i) => i.rule === "schedule_return_window");
+  assert.equal(misses()[0]!.facts.finish, 1050);
+  review.brief.limits[0]!.available!.end = "18:29";
+  assert.deepEqual(checkGuide(review), []);
+  review.draft.arrangements[0]!.alternatives = ["c"];
+  assert.equal(misses().length, 1);
+  assert.equal(misses()[0]!.facts.finish, 1110);
+  assert.equal(misses()[0]!.facts.candidate, "c");
+});

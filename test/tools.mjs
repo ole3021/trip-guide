@@ -115,6 +115,7 @@ const read = { name: "readEvidence", args: { ids: ["s8"] } };
 const firstPage = { name: "readEvidence", args: { ids: ["s1"] } };
 const validate = { name: "validateTrip", args: {} };
 const shuttle = "夜间接驳末班车20:30";
+const openShuttle = "夜间接驳末班未知，须查交通公告";
 const start = [orient, brief, search(0, 1), proposal, search(2, 3, 4, 5, 6), search(7)];
 const success = baseline
   ? [orient, brief, proposal, { query: queries[7] }, draft, approved]
@@ -284,16 +285,30 @@ try {
     assert.equal(guide.schemaVersion, 3);
     assert.deepEqual(guide.groups[0].selected, ["walk"]);
     assert.doesNotMatch(JSON.stringify(guide), /BODY_|"quote"|NOT_AN_ORIGINAL|expectation/);
-    if (scenario === "traffic") {
-      assert.equal(counts.web, 2);
-      assert.equal(guide.title, "青湾夜归");
+    if (scenario === "traffic" || scenario === "traffic deep check") {
+      const deeper = scenario === "traffic deep check";
+      const source = deeper ? "s3" : "s1";
+      if (deeper) {
+        const { content } = run.rounds[4].body.input.find((part) => part.role === "user");
+        const plan = JSON.parse(typeof content === "string" ? content : content[0].text);
+        assert.deepEqual(plan.brief.openChecks, [{ day: 1, condition: openShuttle }]);
+        assert.equal(plan.brief.conditional, undefined);
+        assert.equal(plan.research.requests, 4);
+        assert.deepEqual(run.queries, [queries[0], queries[1], queries[7]]);
+        assert.equal(run.reads, 3);
+        assert.match(model[6], /BODY_7/);
+        assert.match(model[8], /BODY_7/);
+        assert.doesNotMatch(JSON.stringify(guide), /openChecks|resolves|末班未知/);
+      }
+      assert.equal(counts.web, deeper ? 6 : 2);
+      assert.equal(guide.title, deeper ? draft.title : "青湾夜归");
       assert.ok(!("routes" in guide));
       assert.match(guide.groups[0].advice, /接驳回站/);
       assert.ok(guide.activities[0].facts[0].claim.includes(shuttle));
-      assert.equal(guide.activities[0].facts[0].sourceId, "s1");
+      assert.equal(guide.activities[0].facts[0].sourceId, source);
       assert.deepEqual(
         guide.sources.map((s) => s.id),
-        ["s1"],
+        [source],
       );
       const markdown = await readFile(
         result.files.find((f) => f.path.endsWith(".md")).path,
@@ -328,6 +343,12 @@ try {
       assert.match(model[9], /totals/);
       assert.match(model[10], /BODY_7/);
       assert.match(model[11], /旅行指南编辑/);
+    }
+    if (scenario === "discarded edit") {
+      assert.equal(guide.title, draft.title);
+      assert.match(outcome.value.summary, /独立审核通过的原稿/);
+      for (const file of result.files)
+        assert.doesNotMatch(await readFile(file.path, "utf8"), /23:00|新增末班车/);
     }
     if (scenario === "retried edit") {
       assert.equal(guide.title, "青湾水岸摄影");
@@ -454,6 +475,30 @@ try {
       "saved",
       routePrompt,
     );
+    // Spend all four exploration requests before the proposal. Only a new
+    // reference fetched during planning can resolve this group's last shuttle.
+    const thirdPage = { name: "readEvidence", args: { ids: ["s3"] } };
+    const resolved = structuredClone(byBusDraft);
+    resolved.routes[0].legs[0].fact.sourceId = "s3";
+    resolved.routes[0].resolves = ["s3"];
+    await replay(
+      "traffic deep check",
+      [
+        orient,
+        byBus,
+        search(0, 1),
+        { ...proposal, outline: [{ ...outline[0], criticalUnknown: openShuttle }] },
+        search(7),
+        thirdPage,
+        resolved,
+        thirdPage,
+        transportReview,
+        keep,
+      ],
+      120,
+      "saved",
+      routePrompt,
+    );
     await replay("unavailable", [orient, brief, search(0), proposal, uncited, approved, keep], 120);
     await replay(
       "unverified offer",
@@ -545,7 +590,7 @@ try {
     const invalid = { ...keep, title: "新增末班车 23:00" };
     const retry = [...success.slice(0, -1), invalid];
     await replay("retried edit", [...retry, edited.at(-1), read, approved], 120);
-    await replay("rejected edit", [...retry, invalid], 120, "needs_revision");
+    await replay("discarded edit", [...retry, invalid], 120);
     await replay(
       "editor changed meaning",
       [...edited, read, { ...approved, issues: ["标题改变了地点"] }],

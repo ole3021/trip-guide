@@ -169,3 +169,81 @@ test("an English correction to one booking cannot silently keep stale dates or c
     assert.ok(checkCommitments({ ...suzhou.brief, fixed: [] }, [text, reply]).length, reply);
   }
 });
+
+test("a same-day booking can use the unique earlier date without inheriting other times", () => {
+  const evidence = "我已预约当天10:20开始的品茶课，课长40分钟。";
+  const text = "安排一次慢游，2027年3月15日。09:00出发，先看船，再走到茶室。" + evidence;
+  const fixed = {
+    id: "session",
+    name: "品茶课",
+    reserved: true,
+    date: "2027-03-15",
+    entryTime: "10:20",
+    evidence,
+  };
+  const brief = { ...suzhou.brief, dates: ["2027-03-15"], fixed: [fixed] };
+  assert.deepEqual(checkCommitments(brief, [text]), []);
+  assert.deepEqual(checkCommitments(brief, ["2027年3月15日出发，09:00开始。", evidence]), []);
+  assert.match(
+    checkCommitments({ ...brief, fixed: [{ ...fixed, entryTime: "09:00" }] }, [text]).join(),
+    /时段/,
+  );
+  assert.match(checkCommitments(brief, [text.replace("3月15日", "3月16日")]).join(), /日期/);
+  assert.deepEqual(checkCommitments(brief, [text, "不要取消这门品茶课"]), []);
+  assert.match(checkCommitments(brief, [text, "取消品茶课"]).join(), /撤回/);
+});
+
+test("same-day language requires an unambiguous date on a multi-day trip", () => {
+  const evidence = "我已约当日15:30开场的木偶戏。";
+  const fixed = {
+    id: "show",
+    name: "木偶戏",
+    reserved: true,
+    date: "2026-06-06",
+    entryTime: "15:30",
+    evidence,
+  };
+  const brief = { ...suzhou.brief, fixed: [fixed] };
+  for (const prefix of [
+    "6月5日到6月7日出行。",
+    "6月5日和6月6日都在城内，",
+    "6月6日和7日都有空，",
+    "周六和周日都行，",
+    "第二天或第三天，",
+    "",
+  ]) {
+    assert.match(checkCommitments(brief, [prefix + evidence]).join(), /日期/);
+  }
+  assert.deepEqual(checkCommitments(brief, ["6月5日到6月7日出行。6月6日到剧院，" + evidence]), []);
+  assert.match(checkCommitments(brief, ["6月7日到剧院，" + evidence]).join(), /日期/);
+});
+
+test("timing words cannot convert negation, another person's booking or a different activity into a reservation", () => {
+  const prefix = "6月6日出行。";
+  const statement = "已预约当天10:20开始的讲解";
+  const fixed = {
+    id: "talk",
+    name: "讲解",
+    reserved: true,
+    date: "2026-06-06",
+    entryTime: "10:20",
+    evidence: statement,
+  };
+  const brief = { ...suzhou.brief, dates: ["2026-06-06"], fixed: [fixed] };
+  for (const text of [
+    "我并未" + statement,
+    "朋友" + statement,
+    "假如我" + statement + "？",
+    "我不是" + statement,
+    "不是我" + statement,
+    "我没说自己" + statement,
+    "假设我" + statement,
+  ]) {
+    assert.match(checkCommitments(brief, [prefix + text]).join(), /明确依据/);
+  }
+  const evidence = "我已预约当天10:20开始的游船再去听讲解";
+  assert.match(
+    checkCommitments({ ...brief, fixed: [{ ...fixed, evidence }] }, [prefix + evidence]).join(),
+    /明确依据/,
+  );
+});

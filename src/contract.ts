@@ -35,7 +35,7 @@ export const needsSchema = z
   .array(
     z.strictObject({
       id,
-      actor: text.describe("受影响的人和适用范围，不写身份信息"),
+      actor: text.describe("仅填写适用人群或同行角色，不写身份信息、行程天数、日期及时间"),
       origin: z.string().regex(/^(?:prompt|notes|turn-[1-9]\d*)$/),
       fields: z
         .array(z.enum(["dates", "dayCount", "mode", "limits", "budget", "request"]))
@@ -87,6 +87,7 @@ export const briefSchema = z.strictObject({
   budget: text.optional().describe("用户给出的预算边界和范围，不作推算"),
   stop: text.optional().describe("明确不想再回答时，摘录对应的本轮原话"),
   rejected: text.optional().describe("本轮否决的原话，包含用户说出的理由"),
+  openChecks: z.array(z.strictObject({ day, condition: text })).optional(),
   conditional: z.array(text).optional().describe("由工作流登记的待决条件"),
   purpose: text,
   flexible: text,
@@ -173,6 +174,10 @@ const route = z.strictObject({
   groupId: id,
   start: text,
   end: text,
+  resolves: z
+    .array(id)
+    .optional()
+    .describe("本组经过核实可解除 openChecks 的来源 ID，必须有本组事实对应"),
   endAtLastStop: z.boolean().optional().describe("行程范围确实止于最后一站，无离场或返程"),
   core: z.array(id).min(1).optional().describe("不可省略的首选安排"),
   reduced: z
@@ -189,6 +194,7 @@ const route = z.strictObject({
       minMinutes: minutes,
       maxMinutes: minutes.min(1),
       walkingMinutes: minutes.optional().describe("入段步行已计入对应安排，末段另加"),
+      notBefore: time.optional().describe("首班等最早可出发时刻，须有对应交通依据"),
       departBy: time.optional().describe("末班等最晚出发时刻，须有对应交通依据"),
       condition: text.describe("适用前提、变化后果及调整"),
       basis: z.enum(["source", "estimate", "unknown"]),
@@ -359,7 +365,43 @@ export const guideSchema = guideShape.superRefine((guide, ctx) => {
   for (const message of readerIssues(guide)) ctx.addIssue({ code: "custom", message });
 });
 
-// A decision has no route or reader state. Delivery keeps the route format separate.
+// A decision can test a candidate chain without creating an executable H5 itinerary.
+// The model supplies inputs only. Elapsed time, cutoffs and conflicts are derived.
+export const timingSchema = z.strictObject({
+  day: day.describe("第几天，从 1 开始"),
+  from: text,
+  to: text,
+  start: time.optional().describe("有依据的起算时刻。没有则按相对用时计算"),
+  steps: z
+    .array(
+      z.strictObject({
+        label: text.describe("动作和地点。不填时长或计算结果"),
+        basis: z
+          .enum(["given", "estimate", "source", "unknown"])
+          .describe("题设、估算、引用原文、未知"),
+        minMinutes: minutes,
+        maxMinutes: minutes.nullable().describe("确定时与下限相同，未知填 null"),
+        anchor: text
+          .optional()
+          .describe("本段开始对应的关键事件，时刻待核时用。系统按相邻事件分段核算"),
+        notBefore: time.optional().describe("实际可开始的下界，如首班"),
+        startBy: time.optional().describe("最晚开始"),
+        finishBy: time.optional().describe("最晚完成"),
+        fixedId: id.optional().describe("属于某项固定活动时关联，自动应用其入场限制"),
+        onsite: z.boolean().optional().describe("仅区分现场与全程时填写，标记连续现场范围"),
+      }),
+    )
+    .min(1)
+    .max(64),
+  gate: z
+    .strictObject({
+      check: text.describe("采用前核实哪些前提、向谁核实或如何判断"),
+      fallback: text.describe("未满足时怎么做、代价及对后程的影响"),
+    })
+    .optional(),
+});
+export type Timing = z.infer<typeof timingSchema>;
+
 export const decisionSchema = z.strictObject({
   decision: z.enum(["comparison", "question", "infeasible", "conditional"]),
   title: text,
@@ -370,6 +412,7 @@ export const decisionSchema = z.strictObject({
         name: text,
         tradeoff: text,
         condition: text,
+        timing: timingSchema.optional(),
         facts: z.array(detail.extend({ sourceId: id })),
       }),
     )

@@ -73,28 +73,44 @@ const preflight = code({
         }
       : proposal;
     const open = question(proposed, brief.needs);
-    const issues = open ? [] : routeCheck(brief, proposal.outline);
-    const unknown =
-      !open &&
-      (proposal.outline?.some((p) => p.criticalUnknown) ||
-        (issues.length > 0 &&
-          proposal.outline?.length !==
-            (brief.mode === "area" ? 1 : (brief.dayCount ?? brief.dates.length))));
+    // An unanswered preference needs consent. A missing public fact needs research.
+    // Keep budget conflicts visible even when a different part of the plan is unknown.
+    const outline = proposal.outline;
+    const openChecks =
+      outline?.flatMap(({ criticalUnknown }, i) =>
+        criticalUnknown ? [{ day: i + 1, condition: criticalUnknown }] : [],
+      ) ?? [];
+    const issues = open
+      ? []
+      : routeCheck(
+          brief,
+          outline?.map(({ criticalUnknown, ...part }) => part),
+        );
+    const incomplete =
+      issues.length > 0 &&
+      outline?.length !== (brief.mode === "area" ? 1 : (brief.dayCount ?? brief.dates.length));
     const ask =
-      !open && issues.length && !unknown
+      !open && issues.length && !incomplete
         ? { ...proposal, question: issues.join(" ") + " 哪项可以调整，或先保留哪些体验？" }
         : proposed;
     const offer = question(ask, brief.needs);
-    if (stopped || unknown || (offer && (trip.turns?.length ?? 0) >= maxAnswers)) {
+    if (stopped || incomplete || (offer && (trip.turns?.length ?? 0) >= maxAnswers)) {
       const conditional = [
         ...issues,
         ...(offer ? [offer.question] : []),
-        ...(proposal.outline?.flatMap((p) => (p.criticalUnknown ? [p.criticalUnknown] : [])) ?? []),
+        ...openChecks.map((c) => c.condition),
       ];
       if (!conditional.length) conditional.push("已停止追问，说明适用条件及下一步。");
       return { offer: null, proposal, brief: { ...brief, conditional } };
     }
-    return { offer: offer ?? null, proposal: ask, brief };
+    return {
+      offer: offer ?? null,
+      proposal: ask,
+      brief:
+        !offer && brief.request === "guide" && brief.mode !== "free" && openChecks.length
+          ? { ...brief, openChecks }
+          : brief,
+    };
   },
 });
 
@@ -193,12 +209,14 @@ async function locate(input: Delivery & { maps: string[] }, context: CodeContext
 }
 
 const save = code({
-  async fn(data: Omit<Delivery, "research"> & { maps: string[] }, context) {
+  async fn(data: Omit<Delivery, "research"> & { maps: string[]; original: boolean }, context) {
     const input = await locate(
       { ...data, research: await loadResearch(context, data.draft) },
       context,
     );
     let result = await deliver(input, context);
+    if (result.data.status === "saved" && data.original)
+      result = { ...result, summary: result.summary + " 整理未通过，已保留独立审核通过的原稿。" };
     if (result.data.status === "saved" && input.invalidCatalog) {
       result = {
         ...result,
@@ -414,7 +432,7 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
       // Keep private reviewer text local. Offer a concrete next step for
       // unresolved journey conditions without presenting a rejected route.
       const brief = steps.current!.brief;
-      if (brief.conditional?.length && brief.mode !== "free") {
+      if ((brief.conditional?.length || brief.openChecks?.length) && brief.mode !== "free") {
         const overnight = (brief.dayCount ?? brief.dates.length) > 1;
         return [
           "仍无法确认全程衔接，未交付。请核对出行日期、抵离时限和首末班或通行窗口。" +
@@ -460,8 +478,10 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
   .step("retryEdit", edit, {
     input: (edits, { steps }) => ({ edits, draft: steps.approved! }),
     route: {
-      select: (v) => (v.issues.length ? "stop" : v.changed ? "check" : "ok"),
-      cases: { stop: "unconfirmed", check: "checkEdition", ok: "save" },
+      // An inadmissible patch is discarded in full. Route the immutable,
+      // already independently approved original through normal delivery checks.
+      select: (v) => (v.changed ? "check" : "ok"),
+      cases: { check: "checkEdition", ok: "save" },
     },
   })
   .step("checkEdition", review, {
@@ -495,10 +515,12 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
   .step("save", save, {
     input: (_, { steps, input }) => ({
       brief: steps.current!.brief,
-      draft:
-        steps.retryEdit?.draft ??
-        steps.edit?.draft ??
-        (steps.reviewRepair ?? steps.checkDraft ?? steps.review!).draft,
+      original: !!steps.retryEdit?.issues.length,
+      draft: steps.retryEdit?.issues.length
+        ? steps.approved!
+        : (steps.retryEdit?.draft ??
+          steps.edit?.draft ??
+          (steps.reviewRepair ?? steps.checkDraft ?? steps.review!).draft),
       notes: steps.current!.trip.notes,
       words: words(steps.current!.trip),
       topics: steps.planning!.topics,

@@ -218,30 +218,111 @@ export async function discovery({
       { ...plan, coreMinutes: 40, criticalUnknown: "回程班次未知，须确认末班再出发" },
     ],
   };
-  const ok = { ...gap, checks: [...gap.checks, checked.checks[1]] };
+  // The traveler has settled the direction. The unverified return service
+  // belongs to day two only, and the planner can still investigate it.
+  const estimate = (label, minMinutes, maxMinutes) => ({
+    label,
+    basis: "estimate",
+    minMinutes,
+    maxMinutes,
+  });
+  const timed = {
+    ...conditional,
+    conclusion: "保留湖岸摄影，核实往返和末班后再定行程。",
+    options: [
+      {
+        name: "湖边取景",
+        tradeoff: "住在湖边，少换机位，留出等风停的时间。",
+        condition: "先确认步道通行范围，关闭则改期。",
+        facts: [],
+        timing: {
+          day: 1,
+          from: "上海站",
+          to: "湖边住处",
+          steps: [
+            estimate("乘车到站并步行至湖边", 180, 240),
+            estimate("沿岸拍倒影并步行回住处", 45, 60),
+          ],
+          gate: {
+            check: "查看步道公告和住宿方给出的步行路线。",
+            fallback: "步道关闭就改期，放弃当天的倒影拍摄。",
+          },
+        },
+      },
+      {
+        name: "晨拍返沪",
+        tradeoff: "沿岸补拍，拍完直接进站，不再增加景点。",
+        condition: "末班未核实，不能保证补拍后仍可返沪。",
+        facts: [],
+        timing: {
+          day: 2,
+          from: "湖边住处",
+          to: "上海站",
+          steps: [
+            estimate("湖边补拍", 30, 40),
+            estimate("步行到站并候车", 20, 30),
+            estimate("乘火车返沪", 180, 210),
+          ],
+          gate: {
+            check: "向铁路运营方核对回程末班及进站要求。",
+            fallback: "衔接紧张就放弃补拍，提前进站。无法返沪则改期。",
+          },
+        },
+      },
+    ],
+    next: "先查返程班次，再判断能否保留晨拍。",
+  };
+  const ok = {
+    checks: [
+      {
+        id: "photo",
+        outcome: "gap",
+        evidence: [
+          { target: "option-1", quote: "先确认步道通行范围" },
+          { target: "option-2", quote: "末班未核实" },
+        ],
+      },
+      checked.checks[1],
+    ],
+    issues: [],
+  };
   replies.push(
     { requests: initial.requests.map((n) => ({ ...n, open: false })) },
     route,
     advice,
     route,
     unknown,
-    conditional,
+    timed,
     ok,
   );
   const runRoute = await run("main", "--prompt", prompt + "，坐火车，第二天全程不超过300分钟");
   const unresolved = await respond(runRoute.runId, "删掉次要项目", /490.*300/);
+  assert.equal(unresolved.outcome.value.data.status, "saved");
   assert.equal(unresolved.outcome.files.length, 1);
   assert.equal(unresolved.outcome.value.data.publication, undefined);
+  const { content } = JSON.parse(requests.at(-2)).input.find((part) => part.role === "user");
+  const planned = JSON.parse(typeof content === "string" ? content : content[0].text).brief;
+  assert.deepEqual(planned.openChecks, [{ day: 2, condition: unknown.outline[1].criticalUnknown }]);
+  assert.equal(planned.conditional, undefined);
   assert.match(requests.at(-1), /回程班次未知/);
+  assert.match(unresolved.outcome.files[0].path, /guide\.md$/);
+  const saved = await readFile(unresolved.outcome.files[0].path, "utf8");
+  assert.match(saved, /条件化建议/);
+  assert.match(saved, /用时/);
+  assert.match(saved, /待核/);
+  for (const { timing } of timed.options) {
+    assert.ok(saved.includes(timing.gate.check));
+    assert.ok(saved.includes(timing.gate.fallback));
+  }
   assert.equal(replies.length, 0);
   const reject = { ...ok, issues: ["内部审核意见，不得显示"] };
   replies.push(
     { requests: initial.requests.map((n) => ({ ...n, open: false })) },
     route,
     unknown,
-    conditional,
+    timed,
     reject,
-    conditional,
+    timed,
     reject,
   );
   const withheld = (await run("main", "--prompt", prompt + "，坐火车，第二天全程不超过300分钟"))

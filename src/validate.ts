@@ -1,12 +1,18 @@
 import { finding, indexById, reasons, reporter } from "./findings.ts";
-import type { RouteTotals } from "./schedule.ts";
+import { minutes, type RouteTotals } from "./schedule.ts";
 import type { EditorialReview, Review } from "./contract.ts";
 import { reviewAdvice } from "./editorial.ts";
 import { readerFindings } from "./reader.ts";
 import { projectGuide } from "./projection.ts";
 import { routeFindings } from "./route.ts";
 import { checkCalendar } from "./calendar.ts";
-import { publicSource, publicTextIssues, safeText } from "./public.ts";
+import {
+  evaluateTiming,
+  supportedGate,
+  decisionTimings,
+  type DecisionMetrics,
+} from "./decision-timing.ts";
+import { privateLabel, publicSource, publicTextIssues, safeText } from "./public.ts";
 
 import {
   ruleContext,
@@ -198,6 +204,36 @@ function guideFindings(review: Review, totals?: RouteTotals[]) {
   }
   for (const id of fixed.keys())
     if (!kept.has(id)) issue("missing_commitment", id + " 保留项遗漏", [id]);
+  // A source ID alone is no evidence. Require a fact actually used on this route.
+  // The independent review checks that the original resolves the specific question.
+  for (const check of brief.openChecks ?? []) {
+    const groups =
+      brief.mode === "area" ? draft.groups : draft.groups.slice(check.day - 1, check.day);
+    const resolved = groups.some((group) => {
+      const route = draft.routes?.find((r) => r.groupId === group.id);
+      const cited = new Set(route?.legs.flatMap((l) => (l.fact ? [l.fact.sourceId] : [])));
+      for (const id of group.selected) {
+        const a = arrangements.get(id);
+        if (!a) continue;
+        if (a.announcement) cited.add(a.announcement.sourceId);
+        for (const f of activities.get(a.activityId)?.facts ?? [])
+          if (f.kind !== "historical") cited.add(f.sourceId);
+      }
+      return (
+        route?.resolves?.length &&
+        route.resolves.every(
+          (id) => cited.has(id) && sources.has(id) && sources.get(id)?.lookup !== "experience",
+        )
+      );
+    });
+    if (!resolved)
+      issue(
+        "open_check",
+        "影响首选的条件尚缺本组引用依据。核实后填写 routes.resolves，否则用 conditional 和 timing。",
+        ["guide"],
+        { day: check.day },
+      );
+  }
   routeFindings(review, sources, issues);
   issues.push(...readerFindings(projectGuide(review), brief.limits, totals, draft.routes));
   if (!brief.fixed.every((f) => safeText(f.name)))
@@ -209,13 +245,27 @@ export function checkDocument(review: EditorialReview) {
   return reasons(documentFindings(review));
 }
 
-export function documentFindings(review: EditorialReview, totals?: RouteTotals[]) {
+export function documentFindings(
+  review: EditorialReview,
+  totals?: RouteTotals[],
+  metrics: DecisionMetrics[] = [],
+) {
   const { draft, research, brief } = review;
   if (!("decision" in draft)) return guideFindings({ ...review, draft }, totals);
   const issues = publicTextIssues([draft, research.gaps, brief.fixed.map((f) => f.name)]).map(
     (reason) => finding("public_text", reason, ["answer"]),
   );
   const issue = reporter(issues);
+  decisionTimings({ ...review, draft }, issues, metrics);
+  for (const field of [
+    draft.title,
+    draft.conclusion,
+    draft.next,
+    ...research.gaps,
+    ...draft.options.flatMap((o) => o.facts.map((f) => f.claim)),
+  ])
+    if (privateLabel.test(field.normalize("NFKC")))
+      issue("public_text", "请从建议中移除个人资料", ["answer"]);
   if (brief.conditional?.length && draft.decision !== "conditional")
     issue("conditional_only", "尚有关键条件待核实，须交代影响、核查与改选办法。", ["answer"]);
   const sources = indexById(research.pages, "来源", issues);
@@ -231,9 +281,14 @@ export function documentFindings(review: EditorialReview, totals?: RouteTotals[]
     issue("question_request", "请按请求交付指南或比较建议", ["answer"]);
   for (const fixed of brief.fixed)
     if (
-      !JSON.stringify(draft.options.map((o) => [o.name, o.tradeoff, o.condition])).includes(
-        fixed.name,
-      )
+      !JSON.stringify(
+        draft.options.map((o) => [
+          o.name,
+          o.tradeoff,
+          o.condition,
+          o.timing?.steps.map((s) => s.label),
+        ]),
+      ).includes(fixed.name)
     )
       issue("fixed_answer", fixed.id + " 请说明已定事项对判断的影响", [fixed.id]);
   if (new Set(draft.options.map((o) => o.name.trim().toLowerCase())).size !== draft.options.length)
@@ -261,6 +316,15 @@ export function documentFindings(review: EditorialReview, totals?: RouteTotals[]
   // A conclusion may repeat a supported condition. Arrival estimates and preparation
   // margins are advice, and need not appear in the external source.
   const { options } = draft;
+  const userConditions = [...(review.words ?? []), ...(review.notes ?? [])]
+    .flatMap((s) => clockText(s).split(/[。；，,;\n]/u))
+    .filter((s) => transportSchedule.test(s));
+  const trialTimes = new Map(
+    options.map((o) => [
+      o,
+      o.timing ? evaluateTiming(brief, o.timing).requiredDeparture : undefined,
+    ]),
+  );
   const checkStatement = (text: string, owners: typeof options, target: string) => {
     for (const part of text.split(/[。；，,;\n]/u)) {
       const named = options.filter((o) => part.includes(o.name));
@@ -291,6 +355,37 @@ export function documentFindings(review: EditorialReview, totals?: RouteTotals[]
         )
       ) {
         for (const value of time.match(/\d\d:\d\d/gu) ?? []) {
+          // Compare like with like. The required departure is a calculated
+          // threshold, never evidence that a service departs at that time.
+          if (transport) {
+            const scheduled =
+              /首班|末班|第一班|最后一班|班次|停运|(?:first|last) (?:bus|train|shuttle)/iu.test(
+                part,
+              );
+            const tied = named.length ? named : owners;
+            if (
+              !scheduled &&
+              /须|需要|最晚|倒推|必须|must|would need/iu.test(part) &&
+              tied.some((o) => trialTimes.get(o) === minutes(value))
+            )
+              continue;
+            if (
+              tied.some((o) =>
+                o.timing?.steps.some(
+                  (s) => s.basis === "given" && (s.notBefore === value || s.startBy === value),
+                ),
+              ) &&
+              userConditions.some(
+                (s) =>
+                  s.includes(value) &&
+                  (!/首班|第一班|first (?:bus|train|shuttle)/iu.test(part) ||
+                    /首班|第一班|first (?:bus|train|shuttle)/iu.test(s)) &&
+                  (!/末班|最后一班|last (?:bus|train|shuttle)/iu.test(part) ||
+                    /末班|最后一班|last (?:bus|train|shuttle)/iu.test(s)),
+              )
+            )
+              continue;
+          }
           if (
             !relevant.some(
               (f) =>
@@ -308,8 +403,34 @@ export function documentFindings(review: EditorialReview, totals?: RouteTotals[]
     }
   };
   for (const [index, option] of options.entries()) {
-    for (const field of [option.name, option.tradeoff, option.condition])
-      checkStatement(field, [option], "option-" + (index + 1));
+    const t = option.timing;
+    const target = "option-" + (index + 1);
+    const prose = [
+      option.name,
+      option.tradeoff,
+      option.condition,
+      ...(t
+        ? [t.from, t.to, ...t.steps.flatMap((s) => (s.anchor ? [s.label, s.anchor] : [s.label]))]
+        : []),
+    ];
+    for (const field of [...prose, ...(t?.gate ? [t.gate.check, t.gate.fallback] : [])]) {
+      if (privateLabel.test(field.normalize("NFKC")))
+        issue("public_text", "请从建议中移除个人资料", [target]);
+      checkStatement(field, [option], target);
+    }
+    if (
+      t &&
+      draft.decision === "conditional" &&
+      (!supportedGate(t) ||
+        [...prose, draft.title, draft.conclusion, draft.next].some((v) =>
+          /\d{1,2}[:：]\d{2}|\d+(?:\.\d+)?\s*(?:小时|分钟|hours?\b|minutes?\b)/iu.test(v),
+        ))
+    )
+      issue(
+        "timing_prose",
+        "条件化建议的钟点与分钟数只填 timing，由程序统一计算，正文只写行动、相对窗口和取舍",
+        [target],
+      );
   }
   for (const text of [draft.title, draft.conclusion, draft.next])
     checkStatement(text, options, "answer");

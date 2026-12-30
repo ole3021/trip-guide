@@ -367,6 +367,18 @@ export function assessNeeds(brief: Brief, trip: Conversation, previous?: Brief) 
   }
   for (const need of needs) {
     const { origin, quote, fixedId, task } = need;
+    // Participants survive a rescope. Copying the trip horizon into this
+    // protected field would either freeze an obsolete duration or force
+    // an unauthorized change of participant when the horizon changes.
+    if (
+      /(?:[零一二两三四五六七八九十百\d]+\s*(?:天|日游|晚|小时|分钟)|\d{1,2}:\d{2}|\d{4}[-年/]\d{1,2}|\b(?:\d+|one|two|three|four|five|six|seven)[ -]+(?:days?|nights?|hours?)\b)/iu.test(
+        need.actor.normalize("NFKC"),
+      )
+    )
+      issues.push(
+        need.id +
+          " 的 actor 只写适用人群。全程天数和日期沿用行程字段，个别时段限制请在需求说明或 limits 中保留。",
+      );
     const turn = trip.turns?.find((t) => t.turnId === origin);
     const sources =
       origin === "notes" ? trip.notes : [origin === "prompt" ? trip.prompt : turn?.answer];

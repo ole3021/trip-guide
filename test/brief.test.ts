@@ -374,3 +374,20 @@ test("confirming dates migrates equivalent limits and fixed visits without relax
     /tea.fixed/,
   );
 });
+
+test("protected participant roles do not duplicate the changing itinerary horizon", () => {
+  const brief = structuredClone(pending);
+  for (const actor of [
+    "同行者四天内的用餐",
+    "2027年6月的游客",
+    "08:30集合的同行人",
+    "6-day sightseeing party",
+  ]) {
+    brief.needs[0]!.actor = actor;
+    assert.match(checkNeeds(brief, trip).join(""), /actor/);
+  }
+  for (const actor of ["两位同行者", "全体驾驶人", "同行人中的三位成人"]) {
+    brief.needs[0]!.actor = actor;
+    assert.deepEqual(checkNeeds(brief, trip), []);
+  }
+});

@@ -18,6 +18,13 @@ export type RouteTotals = {
 
 export const minutes = (s: string) => Number(s.slice(0, 2)) * 60 + Number(s.slice(3));
 
+// Shared with the private timeline calculation. Keep this primitive in the
+// browser-safe reader's existing dependency graph.
+export function advanceSegment(arrival: number, duration: number, earliestStart = 0) {
+  const start = Math.max(arrival, earliestStart);
+  return { start, finish: start + duration, waitMinutes: start - arrival };
+}
+
 export function itinerary(
   guide: Omit<Guide, "version">,
   constraints: Brief["limits"],
@@ -194,22 +201,29 @@ export function itinerary(
       let previous = "";
       let transfers = 0;
       let approach = 0;
+      let approachWait = 0;
       let approachWalking = 0;
       function travel(parts: Route["legs"]) {
-        let offset = 0;
+        // Consecutive legs share a clock. The same earliest-start gate applies
+        // to the primary, minimum, reduced and substitution simulations.
+        let cursor = end;
+        let duration = 0;
         for (const leg of parts) {
+          const length = variant === "minimum" ? leg.minMinutes : leg.maxMinutes;
+          const next = advanceSegment(cursor, length, leg.notBefore ? minutes(leg.notBefore) : 0);
           if (leg.departBy) {
             const deadline = minutes(leg.departBy);
-            latestDeparture = Math.min(latestDeparture, deadline - active - offset);
-            if (end + offset > deadline)
+            latestDeparture = Math.min(latestDeparture, deadline - active - duration);
+            if (next.start > deadline)
               conflict("departure", "赶不上末班或最晚出发时刻", leg.before ? [leg.before] : [], {
-                earliestDeparture: end + offset,
+                earliestDeparture: next.start,
                 deadline,
               });
           }
-          offset += variant === "minimum" ? leg.minMinutes : leg.maxMinutes;
+          cursor = next.finish;
+          duration += length;
         }
-        return offset;
+        return { duration, wait: cursor - end - duration };
       }
       for (const id of group.selected) {
         const original = arrangements.get(id);
@@ -219,16 +233,22 @@ export function itinerary(
         if (free && !original.retained && !replacement) continue;
         const parts = segments.get(id) ?? [];
         const planned = travel(parts);
-        const inbound = variant === "minimum" ? planned : a.transferMinutes;
+        const inbound =
+          variant === "minimum"
+            ? planned.duration
+            : parts.some((leg) => leg.notBefore)
+              ? Math.max(a.transferMinutes, planned.duration)
+              : a.transferMinutes;
         if (id === group.selected[0] && first) {
           approach = inbound;
+          approachWait = planned.wait;
           approachWalking = replacement ? 0 : approachWalk(id);
         }
         // Removing a visit must not silently remove the train to the destination,
         // a meal, or a connection. Retain the original transit budget throughout.
         if (variant === "reduced" && route?.reduced?.omit.includes(id)) {
           active += inbound;
-          end += inbound;
+          end += inbound + planned.wait;
           transfers += inbound;
           walking += parts.reduce((sum, leg) => sum + (leg.walkingMinutes ?? 0), 0);
           continue;
@@ -248,7 +268,7 @@ export function itinerary(
         }
         // An optional checklist item need not share the day with any other option.
         const independent = free && replacement && !original.retained;
-        const arrival = independent ? from : end + inbound;
+        const arrival = independent ? from : end + inbound + planned.wait;
         const { slot, earliest, deadline, close } = bounds(a);
         const target = bounds(original);
         const floor = Math.max(
@@ -296,14 +316,20 @@ export function itinerary(
       }
       // Inbound legs are already reserved in transferMinutes. Add only the tail,
       // and preserve idle gaps between appointments when computing the lower bound.
-      const exit = travel(tail);
-      const cumulative = Math.max(active, end - latestDeparture) + exit;
+      const { duration: exit, wait: exitWait } = travel(tail);
+      const finish = end + exit + exitWait;
+      const cumulative = Math.max(active + exit, finish - latestDeparture);
       const duration = cumulative - (prior?.elapsed ?? 0);
-      const onsite = duration - approach - (last ? exit : 0);
+      // A flexible origin may absorb some waiting. Only the part actually
+      // counted before entry or after the last visit falls outside on-site time.
+      const departed = finish - cumulative;
+      const approachDelay = Math.max(0, approachWait - Math.max(0, departed - fullStart));
+      const exitDelay = Math.min(exitWait, cumulative - active - exit);
+      const onsite = duration - approach - approachDelay - (last ? exit + exitDelay : 0);
       const localWalking = walking - approachWalking + (last ? 0 : exitWalking);
-      if (exit && end + exit > fullEnd)
+      if (exit && finish > fullEnd)
         conflict("return_window", group.id + " 离场或返程超过可用时段", [], {
-          finish: end + exit,
+          finish,
           latestFinish: fullEnd,
           exitMinutes: exit,
         });
@@ -337,7 +363,7 @@ export function itinerary(
         seen,
         area,
         progress: {
-          end: end + exit,
+          end: finish,
           active: active + exit,
           latestDeparture,
           elapsed: cumulative,
