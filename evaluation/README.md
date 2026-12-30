@@ -6,7 +6,7 @@ Each case starts with the same prompt for a professional travel advisor, the pre
 
 ## Fresh online comparison
 
-See [the online results](LIVE.md) for the original baseline, additional rounds, scope of the verification and failure cases. Each run must start in a new directory. Copy only scripts, test inputs and built packages. Do not copy consultation directories, web responses or scores. The live runner rejects `TRIP_REPLAY_DISCOVERY`. The pinned pre-PR build differs from the offline comparison below.
+See [the follow-up from main after #8](FIELD.md) for eight new rounds, including two failed web trials and a desk review of route feasibility. The [earlier online results](LIVE.md) document the original baseline and the preceding changes. Each run must start in a new directory. Copy only scripts, test inputs and built packages. Do not copy consultation directories, web responses or scores. The live runner rejects `TRIP_REPLAY_DISCOVERY`. The pinned pre-PR build differs from the offline comparison below.
 
 Use Node with TypeScript stripping, the pinned local dependencies and a signed-in Codex CLI. The program invokes real models. Each consultation allows up to 48 advisor calls, six simulated replies and 20 web searches plus reads **combined**. Judges and travelers cannot access the relay. Costs, throttling and elapsed time depend on the configured services. Use only synthetic travelers without personal information. Keep the resulting private directory out of source control.
 
