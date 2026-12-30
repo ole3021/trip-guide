@@ -1,6 +1,6 @@
 # Trip discovery and feasibility review
 
-See [the follow-up review](evaluation/RESULTS.md) for the analysis of withheld guides, paired runs against `5ce1b22` and current checks. The observations below describe the earlier revisions.
+See [the fresh online comparisons](evaluation/LIVE.md) for six rounds against the pre-PR original `fea06ad`, the evidence audit and reader checks. [The earlier offline comparison](evaluation/RESULTS.md) used `5ce1b22` and a different procedure. The observations below describe earlier revisions.
 
 Local observations on December 30, 2026. The comparison found useful improvements and several failures. It does not establish a win rate or the accuracy of real travel information.
 
