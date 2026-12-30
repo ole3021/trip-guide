@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { CodeContext, JsonValue, StorageApi, WebApi } from "@intloom/loom-sdk";
-import { checkOffer, words } from "../src/review.ts";
+import { checkOffer, review, words } from "../src/review.ts";
 import { clean } from "../src/research.ts";
 import { suzhou } from "./fixtures/suzhou.ts";
 import {
@@ -11,6 +11,8 @@ import {
   readEvidence,
   readIds,
   researchTripTool,
+  surveyTopics,
+  openCandidates,
 } from "../src/research-tools.ts";
 
 const received = "2026-12-28T03:02:00Z";
@@ -562,4 +564,190 @@ test("an unsegmented query surfaces a useful original line and keeps the body un
   assert.match(r.pages[0]!.summary, /17:30/);
   assert.doesNotMatch(JSON.stringify(r), /测试甲|网站地图/);
   assert.equal((await f.read("plan", "s1")).pages[0]!.text, body);
+});
+
+test("one body per topic leaves leads selectable without another search or a read receipt", async () => {
+  const f = fixture();
+  await evidenceIndex(f, "城南");
+  const at = f.ctx("studyRoute");
+  const first = await surveyTopics.fn(
+    { queries: [query("进场"), query("接驳"), query("看台", "experience")] },
+    at,
+  );
+  assert.equal(first.requests, 6);
+  assert.equal(first.pages.length, 3);
+  assert.equal(first.hits?.length, 3);
+  assert.doesNotMatch(JSON.stringify(first.hits), /https|不能用作依据|原文末尾/);
+  assert.equal(first.hits![1]!.host, "example.org");
+  const pick = first.hits![2]!.id;
+  assert.deepEqual(await evidenceIndex(f, "城南"), first);
+  assert.doesNotMatch(JSON.stringify(await loadResearch(f)), /"hits"|"leads"/);
+  assert.equal(readEvidence.inputSchema.safeParse({ ids: [pick] }).success, false);
+  const picked = await openCandidates.fn({ picks: [pick, pick] }, f.ctx("correctRepair"));
+  assert.equal(picked.requests, 7);
+  assert.equal(f.calls[6], "https://example.org/" + encodeURIComponent("看台") + "-2");
+  assert.equal(picked.pages.at(-1)?.lookup, "experience");
+  assert.deepEqual(picked.checks[2]?.sourceIds, ["s3", "s4"]);
+  assert.equal(picked.hits?.length, 2);
+  assert.deepEqual(await readIds(f, "correctRepair"), []);
+  assert.equal((await f.read("correctRepair", "s4")).pages[0]?.text, text);
+  assert.deepEqual(await readIds(f, "correctRepair"), ["s4"]);
+  assert.deepEqual(await readIds(f, "examine"), []);
+});
+
+test("lead selection cannot cross regions, invent URLs, expose private titles or bypass limits", async () => {
+  const f = fixture();
+  const at = f.ctx("plan");
+  await evidenceIndex(f, "first");
+  f.web.search = async ({ query }) => {
+    f.calls.push(query);
+    return {
+      status: "ok",
+      retrievedAt: received,
+      results: ["索引", "站点", "订单号 SECRET", "旅客姓名：测试乙", "链接"].map((title, i) => ({
+        title,
+        url: i === 4 ? "https://example.org/a?token=PRIVATE" : "https://example.org/" + query + i,
+        snippet: "PRIVATE",
+      })),
+    };
+  };
+  const first = await surveyTopics.fn({ queries: [query("bus")] }, at);
+  assert.equal(first.hits?.length, 1);
+  assert.doesNotMatch(JSON.stringify(first), /SECRET|测试乙|PRIVATE/);
+  const stale = first.hits![0]!.id;
+  for (const invalid of [
+    {},
+    { picks: [] },
+    { picks: ["s1"] },
+    { picks: ["https://example.org/"] },
+    { picks: [stale], queries: [query("more")] },
+    { picks: [stale], url: "https://example.org/" },
+  ])
+    assert.equal(openCandidates.inputSchema.safeParse(invalid).success, false);
+  await evidenceIndex(f, "next");
+  const next = await surveyTopics.fn({ queries: [query("boat")] }, at);
+  assert.notEqual(next.hits![0]!.id, stale);
+  const ignored = await openCandidates.fn({ picks: [stale, "h999"] }, at);
+  assert.equal(ignored.requests, 4);
+  assert.match(ignored.diagnostics.join(), /编号/);
+  assert.doesNotMatch(JSON.stringify(ignored), /bus/);
+  await evidenceIndex(f, undefined, { conditional: true });
+  const gated = await openCandidates.fn({ picks: [next.hits![0]!.id] }, at);
+  assert.equal(gated.hits, undefined);
+  assert.equal(f.calls.length, 4);
+});
+
+test("failed and duplicate picks cost at most one read and the final request is usable", async () => {
+  const f = fixture();
+  const lookup = (topic: string) => surveyTopics.fn({ queries: [query(topic)] }, f.ctx("plan"));
+  const first = await lookup("one");
+  const id = first.hits![0]!.id;
+  const actual = f.web.read;
+  f.web.read = async ({ url }) => {
+    f.calls.push(url);
+    return { status: "timed_out" };
+  };
+  const failed = await openCandidates.fn({ picks: [id] }, f.ctx("plan"));
+  assert.deepEqual(failed.checks[0]?.sourceIds, ["s1"]);
+  assert.equal(failed.hits, undefined);
+  assert.equal(failed.requests, 3);
+  assert.equal((await openCandidates.fn({ picks: [id] }, f.ctx("plan"))).requests, 3);
+  f.web.read = actual;
+  for (let i = 2; i < 9; i++) await lookup("topic" + i);
+  const last = await lookup("last");
+  assert.equal(last.remaining, 1);
+  const feedback = await review.fn(
+    {
+      author: "plan",
+      brief: { ...suzhou.brief, request: "question", fixed: [] },
+      trip: { prompt: "比较选择", notes: [], today: received },
+      draft: {
+        decision: "question",
+        title: "出行",
+        conclusion: "先核实交通",
+        options: [{ name: "步行", tradeoff: "稍远", condition: "晴天", facts: [] }],
+        next: "检查天气",
+      },
+    },
+    f.ctx("review"),
+  );
+  assert.deepEqual(feedback.research.hits, last.hits);
+  assert.ok(feedback.packet, JSON.stringify(feedback.issues));
+  assert.doesNotMatch(feedback.packet, /"hits"|原文末尾/);
+  const final = await openCandidates.fn(
+    { picks: [feedback.research.hits!.at(-1)!.id, last.hits![0]!.id] },
+    f.ctx("repair"),
+  );
+  assert.equal(final.remaining, 0);
+  assert.equal(final.hits, undefined);
+  assert.equal(final.pages.at(-1)?.topic, "last");
+  assert.equal(f.calls.length, 20);
+  assert.equal(f.calls.at(-1), "https://example.org/last-2");
+});
+
+function manyResults() {
+  const f = fixture();
+  f.web.search = async ({ query }) => {
+    f.calls.push(query);
+    return {
+      status: "ok",
+      retrievedAt: received,
+      results: Array.from({ length: 5 }, (_, i) => ({
+        title: query,
+        url: "https://example.org/" + query + i,
+        snippet: "仅供发现",
+      })),
+    };
+  };
+  return f;
+}
+
+test("a full batch keeps supplementary sources for every query", async () => {
+  const f = manyResults();
+  const questions = Array.from({ length: 8 }, (_, i) => query("topic-" + i));
+  const list = await surveyTopics.fn({ queries: questions }, f.ctx("studyRoute"));
+  assert.equal(list.requests, 16);
+  assert.equal(list.hits?.length, 20);
+  assert.deepEqual(
+    list.hits!.slice(0, 8).map((h) => h.topic),
+    questions.map((q) => q.query),
+  );
+  const last = await openCandidates.fn({ picks: [list.hits![7]!.id] }, f.ctx("plan"));
+  assert.equal(last.requests, 17);
+  assert.equal(last.pages.at(-1)!.topic, "topic-7");
+});
+
+test("the current region cannot spend requests on more leads after its page limit", async () => {
+  const f = manyResults();
+  await evidenceIndex(f, "first");
+  const at = f.ctx("studyRoute");
+  let list = await surveyTopics.fn(
+    {
+      queries: [query("start"), query("mid"), query("end")],
+    },
+    at,
+  );
+  const stale = list.hits!.at(-1)!.id;
+  for (let i = 0; i < 3; i++)
+    list = await openCandidates.fn({ picks: list.hits!.slice(0, 3).map((h) => h.id) }, at);
+  assert.equal(list.pages.length, 12);
+  assert.equal(list.remaining, 5);
+  assert.equal(list.hits, undefined);
+  assert.match(list.diagnostics.join(), /上限/);
+  assert.deepEqual(await openCandidates.fn({ picks: [stale] }, at), list);
+  assert.deepEqual(await f.search("plan", query("unused")), list);
+  assert.equal(f.calls.length, 15);
+  await evidenceIndex(f, "second");
+  assert.equal((await f.search("plan", query("new"))).pages.length, 2);
+});
+
+test("model-facing web tools have no absent or nullable parameters", () => {
+  for (const tool of [surveyTopics, researchTripTool, openCandidates]) {
+    assert.equal(tool.inputSchema.safeParse({}).success, false);
+    assert.equal(
+      tool.inputSchema.safeParse({ queries: [query("渡船")], picks: null }).success,
+      false,
+    );
+    assert.equal(tool.inputSchema.safeParse({ queries: null, picks: ["h12"] }).success, false);
+  }
 });

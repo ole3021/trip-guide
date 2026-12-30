@@ -128,7 +128,14 @@ const web = {
     run.queries.push(query);
     if (run.scenario.startsWith("unavailable")) return { status: "not_configured" };
     const url = "https://example.org/info/" + queries.indexOf(query);
-    return { status: "ok", results: [{ url, title: query, snippet: "NOT_AN_ORIGINAL" }] };
+    const results = [{ url, title: query, snippet: "NOT_AN_ORIGINAL" }];
+    if (run.scenario.startsWith("traffic study"))
+      results.push({
+        url: url.replace("/info/", "/local/"),
+        title: "备查公告",
+        snippet: "NOT_AN_ORIGINAL",
+      });
+    return { status: "ok", results };
   },
   async read({ url }) {
     run.reads++;
@@ -232,6 +239,12 @@ try {
         scenario === "loop receipts" ? /BODY_[1-6]/ : /BODY_[0-6]/,
       );
       assert.match(model[2], /overview 用来了解区域/);
+      const tools = run.rounds[2].body.tools;
+      for (const name of ["surveyTopics", "researchTrip", "openCandidates", "readEvidence"]) {
+        const { parameters } = tools.find((t) => t.name === name);
+        assert.deepEqual(parameters.required, Object.keys(parameters.properties));
+        assert.doesNotMatch(JSON.stringify(parameters), /"type":"null"/);
+      }
       for (const { body } of run.rounds) {
         for (const part of body.input) {
           if (part.type !== "function_call_output")
@@ -294,6 +307,36 @@ try {
     assert.equal(guide.schemaVersion, 3);
     assert.deepEqual(guide.groups[0].selected, ["walk"]);
     assert.doesNotMatch(JSON.stringify(guide), /BODY_|"quote"|NOT_AN_ORIGINAL|expectation/);
+    if (scenario === "traffic study") {
+      assert.equal(counts.web, 3);
+      assert.equal(guide.groups.length, 2);
+      assert.match(guide.groups[0].advice, /离场至客栈还需预留 15 分钟/);
+      assert.match(guide.groups[1].advice, /离场至车站还需预留 30 分钟/);
+      assert.deepEqual(
+        guide.sources.map((s) => s.id),
+        ["s2"],
+      );
+      const { content } = run.rounds[7].body.input.find((part) => part.role === "user");
+      const plan = JSON.parse(typeof content === "string" ? content : content[0].text);
+      assert.deepEqual(
+        plan.research.pages.map((p) => p.id),
+        ["s1", "s2"],
+      );
+      assert.equal(plan.study.days[1].support[0].sourceId, "s2");
+      assert.doesNotMatch(JSON.stringify(guide), /备查公告|内部调查|openChecks|resolves/);
+      return;
+    }
+    if (scenario === "traffic restored reference") {
+      assert.equal(counts.web, 2);
+      assert.match(model[9], /引用前须在本轮/);
+      assert.match(model[9], /说明返程/);
+      assert.equal(guide.title, "青湾步道和返程");
+      assert.deepEqual(
+        guide.sources.map(({ id }) => id),
+        ["s1"],
+      );
+      return;
+    }
     if (scenario === "traffic" || scenario === "traffic deep check") {
       const deeper = scenario === "traffic deep check";
       const source = deeper ? "s3" : "s1";
@@ -303,6 +346,7 @@ try {
         assert.deepEqual(plan.brief.openChecks, [{ day: 1, condition: openShuttle }]);
         assert.equal(plan.brief.conditional, undefined);
         assert.equal(plan.research.requests, 4);
+        assert.equal(guide.arrangements[0].transferMinutes, 10);
         assert.deepEqual(run.queries, [queries[0], queries[1], queries[7]]);
         assert.equal(run.reads, 3);
         assert.match(model[6], /BODY_7/);
@@ -330,6 +374,10 @@ try {
     if (scenario === "schedule repair") {
       assert.match(model[5], /schedule_visit_walking/);
       assert.match(model[6], /maxWalkingMinutes/);
+      assert.match(model[6], /calculation/);
+      assert.match(model[7], /单项步行负担超限/);
+      assert.match(model[7], /移除|私人|隐私|凭证/);
+      assert.match(model[8], /独立审稿人/);
       assert.equal(guide.arrangements[0].walkingMinutes, 10);
       return;
     }
@@ -393,6 +441,12 @@ try {
       prompt,
       ["还有别的玩法吗？"],
     );
+    const span = structuredClone(draft);
+    span.activities[0].facts[0].quote = "@span(。青湾东岸步道|||仅供步行通行)";
+    await replay("source span", [...start, read, span, validate, read, approved, keep], 120);
+    const missing = structuredClone(span);
+    missing.activities[0].facts[0].quote = "@span(缺失起始位置|||仅供步行通行)";
+    await replay("unread span", [...start, read, missing, span], 120, "needs_revision");
     await replay("skipped body", [...start, draft, draft], 120, "needs_revision");
     await replay(
       "skipped review read",
@@ -454,7 +508,8 @@ try {
       },
     ];
     const routePrompt = "青湾拍水面倒影，接驳回站，按区域安排。";
-    const initial = [orient, byBus, { ...proposal, outline }, search(7)];
+    const strictSearch = { name: "surveyTopics", args: search(7).args };
+    const initial = [orient, byBus, { ...proposal, outline }, strictSearch];
     const editedRoute = [
       ...initial,
       firstPage,
@@ -484,12 +539,131 @@ try {
       "saved",
       routePrompt,
     );
+    // Repairs must read their own sources. Neither the original author nor
+    // the first reviewer can grant a receipt to the technical correction.
+    const missingReference = [
+      ...initial,
+      firstPage,
+      byBusDraft,
+      firstPage,
+      { ...transportReview, issues: ["请说明返程"] },
+      byBusDraft,
+    ];
+    const corrected = { ...byBusDraft, title: "青湾步道和返程" };
+    await replay(
+      "traffic repeat missing reference",
+      [...missingReference, corrected],
+      120,
+      "needs_revision",
+      routePrompt,
+    );
+    await replay(
+      "traffic restored reference",
+      [...missingReference, firstPage, corrected, firstPage, transportReview, keep],
+      120,
+      "saved",
+      routePrompt,
+    );
+    // Follow an unread lead after discovery. A successful study must
+    // refresh the index without lending its receipt to the author.
+    const overnight = structuredClone(byBusDraft);
+    overnight.arrangements.push({
+      ...draft.arrangements[0],
+      id: "morning",
+      idea: "晨光下再试倒影",
+    });
+    overnight.groups.push({
+      id: "home",
+      title: "湖畔晨光",
+      advice: "回站前拍水面",
+      pool: ["morning"],
+      selected: ["morning"],
+    });
+    overnight.routes = [
+      {
+        groupId: "shore",
+        start: "湖岸",
+        end: "客栈",
+        legs: [
+          {
+            kind: "travel",
+            label: "步行回客栈",
+            minMinutes: 10,
+            maxMinutes: 15,
+            condition: "天黑前回房",
+            basis: "estimate",
+          },
+        ],
+      },
+      {
+        groupId: "home",
+        start: "客栈",
+        end: "车站",
+        core: ["morning"],
+        resolves: ["s2"],
+        legs: [{ ...leg, fact: { ...leg.fact, sourceId: "s2" } }],
+      },
+    ];
+    const readSecond = { name: "readEvidence", args: { ids: ["s2"] } };
+    const approach = [
+      orient,
+      { ...byBus, mode: "day", dayCount: 2 },
+      {
+        ...proposal,
+        outline: [
+          { ...outline[0], end: "客栈" },
+          { ...outline[0], start: "客栈", criticalUnknown: openShuttle },
+        ],
+      },
+      strictSearch,
+      { name: "openCandidates", args: { picks: ["h11"] } },
+      readSecond,
+      {
+        days: [
+          { day: 1, path: "湖岸至客栈", fallback: "天黑前离开", support: [] },
+          {
+            day: 2,
+            path: "内部调查",
+            fallback: "提前离开",
+            support: [{ sourceId: "s2", scope: "末班公告" }],
+          },
+        ],
+        unresolved: [],
+      },
+    ];
+    const reviewBoth = structuredClone(transportReview);
+    reviewBoth.checks[0].evidence.push({ target: "arrangement-morning", quote: "晨光下再试倒影" });
+    const weekendPrompt = "青湾拍水面倒影，晚间步行回客栈，次日接驳回站，按两天安排。";
+    await replay(
+      "traffic study unread",
+      [...approach, overnight, overnight],
+      120,
+      "needs_revision",
+      weekendPrompt,
+    );
+    await replay(
+      "traffic study",
+      [...approach, readSecond, overnight, readSecond, reviewBoth, keep],
+      120,
+      "saved",
+      weekendPrompt,
+    );
     // Spend all four exploration requests before the proposal. Only a new
     // reference fetched during planning can resolve this group's last shuttle.
     const thirdPage = { name: "readEvidence", args: { ids: ["s3"] } };
     const resolved = structuredClone(byBusDraft);
     resolved.routes[0].legs[0].fact.sourceId = "s3";
     resolved.routes[0].resolves = ["s3"];
+    resolved.arrangements[0].transferMinutes = "derive";
+    resolved.routes[0].legs.unshift({
+      kind: "buffer",
+      label: "抵达缓冲",
+      basis: "estimate",
+      before: "walk",
+      minMinutes: 5,
+      maxMinutes: 10,
+      condition: "迟到时缩短停留",
+    });
     await replay(
       "traffic deep check",
       [
@@ -596,6 +770,21 @@ try {
     );
     const over = structuredClone(uncited);
     over.arrangements[0].walkingMinutes = 20;
+    const invalidRepair = { ...uncited, title: "确认凭证：DEMO1234" };
+    await replay(
+      "repeated invalid repair",
+      [
+        orient,
+        brief,
+        proposal,
+        uncited,
+        { ...approved, issues: ["请补充走法"] },
+        invalidRepair,
+        invalidRepair,
+      ],
+      120,
+      "needs_revision",
+    );
     // Even a positive review cannot waive a hard limit. The corrected version is checked again.
     await replay(
       "schedule repair",
@@ -606,6 +795,7 @@ try {
         over,
         validate,
         approved,
+        invalidRepair,
         uncited,
         approved,
         keep,

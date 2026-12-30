@@ -2,9 +2,11 @@ import { code, formatStepPath, type CodeContext } from "@intloom/loom-sdk";
 import { z } from "@intloom/loom-sdk/zod";
 import type { EditorialReview, Page, Research } from "./contract.ts";
 import {
+  type Lead,
   collectPages,
   contentLine,
   explorationBudget,
+  pageLimit,
   publicSource,
   researchBudget,
   safeText,
@@ -17,6 +19,35 @@ type Context = Pick<CodeContext, "stepPath"> & {
 const key = "research-index";
 const lookup = z.enum(["overview", "reference", "experience"]);
 const id = z.string().regex(/^s[1-9]\d?$/);
+const hitId = z.string().regex(/^h[1-9]\d{0,2}$/);
+const lead = z.strictObject({
+  id: hitId,
+  topic: z.string(),
+  lookup,
+  title: z.string().max(80),
+  url: z.string().refine(publicSource),
+});
+const maxLeads = 20;
+
+// Preserve a choice for later topics even if the first few queries returned
+// many results. Stable order within each topic keeps the original ranking.
+function unspentLeads(candidates: Lead[], attempted: ReadonlySet<string>) {
+  const seen = new Set(attempted);
+  const counts = new Map<string, number>();
+  const ranked = [];
+  for (const hit of candidates) {
+    if (seen.has(hit.url)) continue;
+    seen.add(hit.url);
+    const key = hit.lookup + ":" + hit.topic;
+    const rank = counts.get(key) ?? 0;
+    counts.set(key, rank + 1);
+    ranked.push({ hit, rank });
+  }
+  return ranked
+    .sort((a, b) => a.rank - b.rank)
+    .slice(0, maxLeads)
+    .map(({ hit }) => hit);
+}
 const indexSchema = z.strictObject({
   pages: z.array(
     z.strictObject({
@@ -107,9 +138,26 @@ const recordSchema = z.strictObject({
   conditional: z.boolean(),
   cache: z.array(regionCache),
   index: indexSchema,
+  leads: z.array(lead).max(maxLeads).exactOptional(),
   reads: z.record(z.string(), z.strictObject({ executionId: z.string(), ids: z.array(id) })),
 });
 type RecordState = z.infer<typeof recordSchema>;
+
+type Listing = EvidenceIndex & {
+  hits?: (Omit<z.infer<typeof lead>, "url"> & { host: string })[];
+};
+// Do not include titles or candidate URLs in research, citations or audit packets.
+function listing(state: RecordState): Listing {
+  if (state.index.pages.length >= pageLimit)
+    return {
+      ...state.index,
+      diagnostics: [...state.index.diagnostics, "本区域已达正文数量上限，请使用已收录的网页。"],
+    };
+  const available = !state.conditional && !state.index.unavailable && state.index.remaining > 0;
+  const hits =
+    available && state.leads?.map(({ url, ...hit }) => ({ ...hit, host: new URL(url).hostname }));
+  return { ...state.index, ...(hits && hits.length ? { hits } : {}) };
+}
 
 async function record(context: Context): Promise<RecordState> {
   const data = await context.storage.get(key);
@@ -161,60 +209,117 @@ export async function evidenceIndex(
       gaps: unavailable ? ["检索不可用，尚缺的公开资料待确认"] : [],
     });
     state.reads = {};
+    delete state.leads;
     state.region = scope;
   }
   if (options?.conditional) state.conditional = true;
   if (changing || options?.conditional) await context.storage.set(key, state);
-  return state.index;
+  return listing(state);
 }
+
+// Use distinct, fully required tool arguments. Some strict providers send
+// null for optional parameters and convert it to undefined before dispatch.
+const topics = z.strictObject({
+  queries: z
+    .array(
+      z.strictObject({
+        query: z.string().trim().min(1).max(160),
+        lookup: lookup.describe("overview 区域概览，reference 规则核实，experience 亲历参考"),
+      }),
+    )
+    .min(1)
+    .max(8),
+});
+const results = indexSchema.extend({
+  hits: z.array(lead.omit({ url: true }).extend({ host: z.string() })).exactOptional(),
+});
+const budgetHint =
+  "搜索和读取网页各计一次，remaining 是全程 20 次中的余量，全部探索合计最多 4 次。余量至少 5 次时批量检索预留 3 次给单条补查。unavailable 时停止。摘要只供筛选，引用前用 readEvidence 读取原文。";
 
 export const researchTripTool = code({
   name: "researchTrip",
   description:
-    "按优先级检索公开旅行资料，可补查。摘要只供筛选，引用前用 readEvidence 读取原文。搜索和读取网页各计一次，remaining 是全程 20 次中的余量。所有探索轮合计最多 4 次，仅查影响取舍的事实，requests 达到 4 后等选定再深查。余量至少 5 次时批量检索预留 3 次给单条补查。余量不足 2 次或 unavailable 时停止检索。",
-  inputSchema: z.strictObject({
-    queries: z
-      .array(
-        z.strictObject({
-          query: z.string().trim().min(1).max(160),
-          lookup: lookup.describe("overview 区域概览，reference 规则核实，experience 亲历参考"),
-        }),
-      )
-      .min(1)
-      .max(8),
-  }),
-  outputSchema: indexSchema,
-  async fn({ queries }, context) {
-    const state = await record(context);
-    receipt(state, context);
-    if (state.conditional) {
-      await context.storage.set(key, state);
-      return {
-        ...state.index,
-        diagnostics: [...state.index.diagnostics, "条件化建议仅使用已有资料，不再检索。"],
-      };
-    }
-    const exploring = !["plan", "correctDraft", "repair"].includes(context.stepName ?? "");
-    const ordered = new Map<string, z.infer<typeof lookup>>();
-    for (const { query, lookup } of queries) if (!ordered.has(query)) ordered.set(query, lookup);
-    const reserve = ordered.size > 1 && state.index.remaining >= 5 ? 3 : 0;
-    const collected = await collectPages(ordered, context, state.index, {
-      exploring,
-      limit: exploring ? explorationBudget : researchBudget - reserve,
-      // Charge before dispatch, including failed requests and interrupted tool calls.
-      async beforeRequest(requests, sourceCount) {
-        state.index.requests = requests;
-        state.index.remaining = researchBudget - requests;
-        state.index.sourceCount = sourceCount;
-        await context.storage.set(key, state);
-      },
-      project: summarize,
-    });
-    state.index = indexOf(collected);
-    await context.storage.set(key, state);
-    return state.index;
-  },
+    "按优先级检索公开旅行资料，每题尽量取两篇。多段行程建议先用 surveyTopics。" + budgetHint,
+  inputSchema: topics,
+  outputSchema: results,
+  fn: ({ queries }, context) => research(context, queries, false, []),
 });
+
+export const surveyTopics = code({
+  name: "surveyTopics",
+  description:
+    "核查多项不同条件。每题先取一篇正文。hits 仅为未读线索，补读可用 openCandidates。" + budgetHint,
+  inputSchema: topics,
+  outputSchema: results,
+  fn: ({ queries }, context) => research(context, queries, true, []),
+});
+
+export const openCandidates = code({
+  name: "openCandidates",
+  description:
+    "只传 hits 中的 h 编号，每篇只计一次读取，最后一次额度也能用。标题仅供选页，成功后按 s 编号 readEvidence。",
+  inputSchema: z.strictObject({ picks: z.array(hitId).min(1).max(4) }),
+  outputSchema: results,
+  fn: ({ picks }, context) => research(context, [], false, picks),
+});
+
+async function research(
+  context: CodeContext,
+  queries: readonly z.infer<typeof topics>["queries"][number][],
+  breadth: boolean,
+  picks: readonly string[],
+) {
+  const state = await record(context);
+  receipt(state, context);
+  if (state.conditional) {
+    await context.storage.set(key, state);
+    return {
+      ...state.index,
+      diagnostics: [...state.index.diagnostics, "条件化建议仅使用已有资料，不再检索。"],
+    };
+  }
+  if (state.index.pages.length >= pageLimit) {
+    await context.storage.set(key, state);
+    return listing(state);
+  }
+  const exploring = !["studyRoute", "plan", "correctDraft", "repair", "correctRepair"].includes(
+    context.stepName ?? "",
+  );
+  const ordered = new Map<string, z.infer<typeof lookup>>();
+  for (const { query, lookup } of queries) if (!ordered.has(query)) ordered.set(query, lookup);
+  const reserve = ordered.size > 1 && state.index.remaining >= 5 ? 3 : 0;
+  const selected = new Set(picks);
+  const leads = state.leads ?? [];
+  const chosen = [...selected].flatMap((id) => leads.filter((hit) => hit.id === id));
+  if (chosen.length < selected.size) {
+    const message = "部分候选编号不在当前 hits，已跳过。";
+    if (!state.index.diagnostics.includes(message)) state.index.diagnostics.push(message);
+    if (!chosen.length && !queries.length) {
+      await context.storage.set(key, state);
+      return listing(state);
+    }
+  }
+  const collected = await collectPages(ordered, context, state.index, {
+    breadth,
+    picks: chosen,
+    onLeads(fresh, attempted) {
+      state.leads = unspentLeads([...leads, ...fresh], attempted);
+    },
+    exploring,
+    limit: exploring ? explorationBudget : researchBudget - reserve,
+    // Charge before dispatch, including failed requests and interrupted tool calls.
+    async beforeRequest(requests, sourceCount) {
+      state.index.requests = requests;
+      state.index.remaining = researchBudget - requests;
+      state.index.sourceCount = sourceCount;
+      await context.storage.set(key, state);
+    },
+    project: summarize,
+  });
+  state.index = indexOf(collected);
+  await context.storage.set(key, state);
+  return listing(state);
+}
 
 const bodySchema = z.object({
   status: z.literal("ok"),

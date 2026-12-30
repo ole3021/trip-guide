@@ -12,6 +12,7 @@ export type Proposal = {
   comparisons: string[];
   choices?: (Choice & { need?: string })[] | undefined;
   question?: string | undefined;
+  offeredDays?: number;
 };
 
 type View = WorkflowView<Proposal, {}>["input"] | undefined;
@@ -19,6 +20,7 @@ type Needs = WorkflowView<Need[], {}>["input"];
 
 export type Turn = {
   turnId: string;
+  offeredDays?: number;
   candidates: readonly string[];
   assumptions?: readonly string[];
   rejected?: string;
@@ -56,6 +58,39 @@ export function priorChoices(trip: Conversation) {
       offers.set(group.id, seen);
     }
   return Array.from(offers, ([need, turns]) => ({ need, turns }));
+}
+
+// Distinguish an authorized duration from a refusal to discuss alternatives.
+// Offer the smallest change once, only for a time tradeoff identified by the
+// planner. The itinerary still has its original length until a new answer.
+export function conflictQuestion(
+  conflict: { kind: "time" | "fixed" | "other"; question: string },
+  followUp: string | undefined,
+  brief: Brief,
+  trip: Conversation,
+) {
+  const canAsk =
+    conflict.kind === "time" &&
+    brief.mode === "day" &&
+    !!brief.dayCount &&
+    brief.dayCount > 1 &&
+    brief.request !== "question" &&
+    !brief.stop &&
+    !brief.dates.length &&
+    !brief.fixed.length &&
+    !brief.limits.some((l) => l.day === brief.dayCount && l.scope !== "onsite" && l.available) &&
+    !trip.turns?.some((turn) => turn.offeredDays !== undefined) &&
+    !trip.changes?.some((change) => change.field === "dayCount");
+  const days = canAsk ? brief.dayCount! + 1 : undefined;
+  const alternative = days
+    ? "若天数能调整，可以改为" +
+      days +
+      "天、多住一晚，重新核算能否兼顾体验和休息。愿意的话请说明可用天数，否则仍按原时长。"
+    : undefined;
+  return {
+    question: [...new Set([conflict.question, alternative, followUp].filter(Boolean))].join("\n"),
+    ...(days ? { offeredDays: days } : {}),
+  };
 }
 
 function present(view: View, needs: Needs) {
@@ -127,6 +162,7 @@ export function answered(view: View, needs: Needs, answer: string, index = 0): T
   const { ask, candidates, optionGroups } = present(view, needs)!;
   return {
     ...ask,
+    ...(view?.offeredDays ? { offeredDays: view.offeredDays } : {}),
     turnId: "turn-" + (index + 1),
     candidates,
     answer,
@@ -179,6 +215,9 @@ function supports(field: Protected, need: Need, turn: Turn, brief: Brief) {
   const option = group?.codes.includes(need.quote.toUpperCase())
     ? turn.context.split("\n").find((line) => line.startsWith(need.quote.toUpperCase() + " · "))
     : undefined;
+  // A bare yes in a multi-part tradeoff could mean either alternative.
+  // The added question must never authorize changes to dates or limits either.
+  if (turn.offeredDays && agreement && !option) return false;
   const source = agreement ? (option ?? turn.question) : need.quote;
   if (field === "dayCount" && brief.mode === "day") {
     const n = brief.dayCount ?? brief.dates.length;
@@ -236,6 +275,50 @@ function numberedLimits({ limits, dates, dayCount }: Brief) {
   );
 }
 
+// An unchanged need is a reference to one confirmed snapshot. Only the
+// interpreter can propose changes, and the normal turn and quote checks
+// still apply after expansion. Never search past a rejected revision.
+export function expandNeeds(updates: readonly (Need | string)[], previous?: Brief) {
+  const prior = new Map(previous?.needs?.map((n) => [n.id, n]));
+  const needs: Need[] = [];
+  const issues: string[] = [];
+  for (const item of updates) {
+    const need = typeof item === "string" ? prior.get(item) : item;
+    if (need) needs.push(need);
+    else issues.push("只能用上一轮已经核对过的需求编号。新需求和变更须写完整内容。");
+  }
+  return { needs, issues };
+}
+
+function guideAnchor(brief: Brief, id: string) {
+  if (brief.request !== "guide" || !brief.anchors) return;
+  if (brief.anchors.destination === id) return "destination";
+  if (brief.mode !== "free" && brief.anchors.transport === id) return "transport";
+}
+
+// A preference is enough to compare directions. A guide needs a specific
+// decision or delegation. Keep the original statement intact and add a
+// pending question. The proposal can offer more concrete choices.
+export function clarifyGuideAnchors(brief: Brief): Brief {
+  if (!brief.needs || brief.request !== "guide") return brief;
+  const needs = brief.needs.map((need): Need => {
+    const key = guideAnchor(brief, need.id);
+    if (!key || need.decision !== "preference" || !selectable.includes(need.task)) return need;
+    const choice =
+      key === "destination"
+        ? {
+            question: "有想去或不想去的具体地方、一定要体验的内容吗？",
+            options: ["我来说明具体去处、想做的事或排除项", "请按已有偏好代选目的地，说明取舍"],
+          }
+        : {
+            question: "往返和当地转场希望怎么走？",
+            options: ["我来说明交通方式和限制", "请按已有偏好代选交通，说明取舍"],
+          };
+    return { ...need, decision: "unresolved", choice: need.choice ?? choice };
+  });
+  return { ...brief, needs };
+}
+
 export function changesSince(brief: Brief, trip: Conversation, previous: Brief) {
   const issues: string[] = [];
   const changes: Change[] = [];
@@ -291,6 +374,16 @@ export function changesSince(brief: Brief, trip: Conversation, previous: Brief) 
     const after = commitment(next, brief);
     for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
       const k = key as keyof typeof before;
+      // Requiring a decision grants no authority. Only the state may reopen.
+      // All other changed fields, including the expectation, still need proof.
+      if (
+        k === "decision" &&
+        old.decision === "preference" &&
+        next.decision === "unresolved" &&
+        next.choice &&
+        guideAnchor(brief, old.id)
+      )
+        continue;
       const sameVisit =
         calendarChange &&
         key === "fixed" &&
@@ -365,7 +458,7 @@ function copiedHorizon(need: Need, brief: Brief) {
   if (length.test(quote)) return false;
   const tripLength = new RegExp(
     n +
-      String.raw`\s*(?:天(?:内|的?(?:往返|行程|旅行|全程|自驾游|旅程|出行|假期))|日游|[- ]days?\s+(?:trip|journey|itinerary)\b)`,
+      String.raw`\s*(?:天(?:内|[\p{Script=Han}]{0,6}(?:往返|行程|旅行|全程|自驾游|旅程|出行|假期))|日游|[- ]days?\s+(?:trip|journey|itinerary)\b)`,
     "iu",
   );
   return tripLength.test(wording);

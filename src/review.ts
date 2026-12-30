@@ -5,8 +5,9 @@ import type { Conversation } from "./decisions.ts";
 import { clockText, pricesMatch, reservationRule, transportSchedule } from "./evidence.ts";
 import { privateLabel, publicTextIssues } from "./public.ts";
 import { approvedCopy } from "./edition.ts";
-import { indexResearch, loadResearch, readIds } from "./research-tools.ts";
+import { evidenceIndex, indexResearch, loadResearch, readIds } from "./research-tools.ts";
 import { corroborates, routeSourceIds, timetable } from "./route.ts";
+import { resolveSpans } from "./source-spans.ts";
 import { canReview, prepareValidation } from "./validation.ts";
 
 type Proposal = {
@@ -168,8 +169,10 @@ export const checkOffer = code({
 // Only Code hydrates all originals. Planning and review have separate, per-step read receipts.
 export const review = code({
   async fn(input: Proposal & { author: string; approved?: Draft }, context) {
-    const { trip, brief, draft, author, approved } = input;
-    const research = await loadResearch(context, draft);
+    const { trip, brief, author, approved } = input;
+    const research = await loadResearch(context, input.draft);
+    const read = await readIds(context, author);
+    const { draft, invalid } = resolveSpans(input.draft, research.pages, read);
     const candidate = {
       brief,
       draft,
@@ -178,18 +181,25 @@ export const review = code({
       words: words(trip),
     };
     const report = await prepareValidation(candidate, context);
-    const unread = unreadSources(draft, await readIds(context, author));
+    const unread = unreadSources(draft, read);
     const issues = [
+      ...invalid.map(
+        (id) => id + " 原文定位失败。请复读原文，选唯一的起止短语，或直接摘取有完整含义的短句。",
+      ),
       ...report.issues.map((issue) => issue.reason),
       ...unread.map((id) => id + " 引用前须在本轮用 readEvidence 核实原文"),
     ];
+    // The revising author may still have a final read left. Preserve only
+    // current, unspent leads here, outside the independent audit packet.
+    const { hits } = await evidenceIndex(context);
     return {
       draft,
       issues,
       findings: report.issues,
-      research: indexResearch(research),
+      calculation: report.timelines ?? report.totals,
+      research: { ...indexResearch(research), ...(hits && { hits }) },
       packet:
-        !unread.length && canReview(report)
+        !unread.length && !invalid.length && canReview(report)
           ? auditInput(trip, candidate, approved && approvedCopy(approved))
           : "",
     };

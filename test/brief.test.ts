@@ -4,6 +4,7 @@ import { briefSchema, type Brief, type Need } from "../src/contract.ts";
 import {
   answered,
   assessNeeds,
+  conflictQuestion,
   priorChoices,
   checkNeeds,
   question,
@@ -418,4 +419,114 @@ test("choice history counts visible groups and keeps a deferred preference disti
   assert.ok(question(proposal, [photo]));
   assert.ok(question({ ...proposal, question: "要增加一天吗？" }, [deferred]));
   assert.ok(question(proposal, [{ ...deferred, origin: "prompt" }]));
+});
+
+const workshop: Brief = {
+  ...pending,
+  mode: "day",
+  dayCount: 4,
+  fixed: [],
+  needs: [],
+  limits: [],
+  request: "comparison",
+};
+const timeConflict = {
+  kind: "time",
+  question: "两场工坊之间没有休息时间，能减少一场吗？",
+} as const;
+test("a multi-day tradeoff offers one optional extra night and records exactly what was shown", () => {
+  const followUp = "解决后要继续做指南吗？";
+  const proposal = {
+    primary: "先学编织",
+    comparisons: ["只学制陶"],
+    ...conflictQuestion(timeConflict, followUp, workshop, trip),
+  };
+  const visible = question(proposal)!;
+  assert.match(visible.question, /减少一场/);
+  assert.match(visible.question, /改为5天/);
+  assert.match(visible.question, /做指南/);
+  const turn = answered(proposal, [], "不延长，只学制陶");
+  assert.equal(turn.question, visible.question);
+  assert.equal(turn.offeredDays, 5);
+  assert.equal(workshop.dayCount, 4);
+  const next = conflictQuestion(timeConflict, undefined, workshop, { ...trip, turns: [turn] });
+  assert.equal(next.question, timeConflict.question);
+  assert.equal(next.offeredDays, undefined);
+});
+
+test("closed dates, earlier changes and unrelated tradeoffs do not add days to the question", () => {
+  for (const brief of [
+    { ...workshop, dates: ["2027-03-01", "2027-03-02"] },
+    { ...workshop, fixed: pending.fixed },
+    { ...workshop, stop: "不再问" },
+    { ...workshop, limits: [{ day: 4, available: { start: "09:00", end: "16:00" } }] },
+    { ...workshop, dayCount: 1 },
+    { ...workshop, request: "question" as const },
+    pending,
+  ]) {
+    assert.equal(conflictQuestion(timeConflict, undefined, brief, trip).offeredDays, undefined);
+  }
+  for (const kind of ["fixed", "other"] as const) {
+    const conflict = { ...timeConflict, kind };
+    assert.deepEqual(conflictQuestion(conflict, conflict.question, workshop, trip), {
+      question: conflict.question,
+    });
+  }
+  const changes = [{ field: "dayCount", before: "3", after: "4", turnId: "turn-1", quote: "四天" }];
+  assert.equal(
+    conflictQuestion(timeConflict, undefined, workshop, { ...trip, changes }).offeredDays,
+    undefined,
+  );
+});
+
+test("an ambiguous yes to keeping or extending the trip cannot authorize extra days", () => {
+  const proposal = {
+    primary: "手工体验",
+    comparisons: [],
+    ...conflictQuestion(timeConflict, undefined, workshop, trip),
+  };
+  for (const quote of ["可以", "五天"]) {
+    const turn = answered(proposal, [], quote);
+    const consent: Need = {
+      ...need("duration", quote, "constraint", "constraint"),
+      origin: turn.turnId,
+      fields: ["dayCount"],
+    };
+    const revised = { ...workshop, dayCount: 5, needs: [consent] };
+    const result = assessNeeds(revised, { ...trip, requests: [], turns: [turn] }, workshop);
+    if (quote === "五天") assert.deepEqual(result.issues, []);
+    else assert.ok(result.issues.some((s) => s.includes("dayCount")));
+  }
+});
+
+test("the words added by a duration offer cannot authorize new dates or remove a time limit", () => {
+  const prior: Brief = {
+    ...workshop,
+    limits: [{ available: { start: "09:00", end: "16:00" } }],
+  };
+  const proposal = {
+    primary: "手工体验",
+    comparisons: [],
+    ...conflictQuestion(
+      { kind: "time", question: "看完主展就赶不上观鸟，是否放弃看鸟？" },
+      undefined,
+      prior,
+      trip,
+    ),
+  };
+  const turn = answered(proposal, [], "可以");
+  assert.equal(turn.offeredDays, 5);
+  const consent: Need = {
+    ...need("duration", "可以", "constraint", "constraint"),
+    origin: turn.turnId,
+    fields: ["dates", "limits"],
+  };
+  for (const patch of [
+    { dates: ["2027-06-01", "2027-06-02", "2027-06-03", "2027-06-04"], dayCount: undefined },
+    { limits: [] },
+  ]) {
+    const revised = { ...prior, ...patch, needs: [consent] };
+    const result = assessNeeds(revised, { ...trip, requests: [], turns: [turn] }, prior);
+    assert.ok(result.issues.some((s) => s.includes("dates" in patch ? "dates" : "limits")));
+  }
 });

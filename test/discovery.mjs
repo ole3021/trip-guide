@@ -98,11 +98,11 @@ export async function discovery({ run, cli, replies, requests, draft, approved, 
     { ...next, rejected: "not in the reply" },
     next,
     again,
-    settled,
-    { ...only, conflict: "停车会挤占时间，是否改交通？" },
+    { ...settled, needs: [settled.needs[0], "travel"] },
+    { ...only, conflict: { kind: "other", question: "停车会挤占时间，是否改交通？" } },
     late,
     { ...only, question: "更想保留哪些拍摄细节？" },
-    late,
+    { ...late, needs: ["photo", "travel"] },
     only,
     draft,
     checked,
@@ -144,6 +144,8 @@ export async function discovery({ run, cli, replies, requests, draft, approved, 
     { need: "photo", turns: ["turn-1", "turn-2"] },
     choices[1],
   ]);
+  assert.deepEqual(modelInput(model[7]).brief.needs, settled.needs);
+  assert.deepEqual(modelInput(model[11]).brief.needs, late.needs);
   const audit = model.at(-2);
   assert.match(audit, /想拍湖面倒影/);
   assert.match(audit, /turn-4/);
@@ -226,6 +228,15 @@ export async function discovery({ run, cli, replies, requests, draft, approved, 
     minMinutes,
     maxMinutes,
   });
+  const study = {
+    days: unknown.outline.map((part, i) => ({
+      day: i + 1,
+      path: part.start + "至" + part.end,
+      support: [],
+      fallback: part.condition,
+    })),
+    unresolved: [unknown.outline[1].criticalUnknown],
+  };
   const timed = {
     ...conditional,
     conclusion: "保留湖岸摄影，核实往返和末班后再定行程。",
@@ -293,6 +304,7 @@ export async function discovery({ run, cli, replies, requests, draft, approved, 
     { outline },
     route,
     unknown,
+    study,
     timed,
     ok,
   );
@@ -301,6 +313,7 @@ export async function discovery({ run, cli, replies, requests, draft, approved, 
   assert.ok(requests.some((request) => request.includes("只补 outline")));
   assert.equal(unresolved.outcome.value.data.status, "saved");
   assert.equal(unresolved.outcome.files.length, 1);
+  assert.deepEqual(modelInput(requests.at(-2)).study, study);
   const planned = modelInput(requests.at(-2)).brief;
   assert.deepEqual(planned.openChecks, [{ day: 2, condition: unknown.outline[1].criticalUnknown }]);
   assert.equal(planned.conditional, undefined);
@@ -320,13 +333,14 @@ export async function discovery({ run, cli, replies, requests, draft, approved, 
     { requests: initial.requests.map((n) => ({ ...n, open: false })) },
     route,
     unknown,
+    study,
     timed,
     reject,
     timed,
     reject,
   );
-  const withheld = (await run("--prompt", prompt + "，坐火车，第二天全程不超过300分钟"))
-    .result.outcome;
+  const withheld = (await run("--prompt", prompt + "，坐火车，第二天全程不超过300分钟")).result
+    .outcome;
   assert.equal(withheld.value.data.status, "needs_revision");
   assert.deepEqual(withheld.files, []);
   assert.match(withheld.value.data.issues.join(), /首末班.*夜间返房.*只比较方向/);

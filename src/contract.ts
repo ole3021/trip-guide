@@ -147,7 +147,11 @@ export const outlineSchema = z.array(
     travelMinutes: minutes.describe("抵达和返程，住宿时算到住处"),
     reserveMinutes: minutes.describe("额外用餐、休息及缓冲"),
     condition: text,
-    criticalUnknown: text.optional().describe("缺少哪项关键条件、影响和核查办法"),
+    criticalUnknown: text
+      .optional()
+      .describe(
+        "主线依赖但待查证的外部事实、影响和核查办法。临行才可判断的变化和触发措施写入 condition",
+      ),
   }),
 );
 
@@ -173,7 +177,12 @@ export const featureLabels = {
 export type Feature = keyof typeof featureLabels;
 const feature = z.enum(Object.keys(featureLabels) as Feature[]);
 const unique = (ids: string[]) => ids.length === new Set(ids).size;
-const quote = text.min(6).max(350).describe("read 原文连续短摘，交付前移除");
+const quote = text
+  .min(6)
+  .max(350)
+  .describe(
+    "原文短摘。长引文可用 @span(起始原文|||结束原文) 定位，两端各至少6字符且各自唯一，展开最多350字符。",
+  );
 const detail = z.strictObject({ claim: text, quote });
 const route = z.strictObject({
   groupId: id,
@@ -296,6 +305,55 @@ export const draftSchema = z.strictObject({
   routes: z.array(route).optional(),
 });
 export type Draft = z.infer<typeof draftSchema>;
+
+// Only the planner can request arithmetic. A concrete number is an assertion
+// that routeFindings must still check, even if it differs from the leg sum.
+export const planningDraftSchema = draftSchema
+  .extend({
+    arrangements: z
+      .array(
+        arrangement.extend({
+          transferMinutes: z
+            .union([minutes, z.literal("derive")])
+            .describe(
+              "有序首选有绑定入段时可填 derive，按本组 before 指向它的区段上限求和。其余填分钟数。",
+            ),
+        }),
+      )
+      .min(1),
+  })
+  .transform((draft, ctx): Draft => {
+    const arrangements = draft.arrangements.map((visit, index) => {
+      const { id, transferMinutes } = visit;
+      if (transferMinutes !== "derive") return { ...visit, transferMinutes };
+      const owners = draft.groups.filter((g) => g.selected.includes(id));
+      const group = owners[0];
+      const routes = draft.routes?.filter((r) => r.groupId === group?.id) ?? [];
+      const incoming = routes[0]?.legs.filter((leg) => leg.before === id) ?? [];
+      const total = incoming.reduce((sum, leg) => sum + leg.maxMinutes, 0);
+      if (
+        !group ||
+        group.unordered ||
+        owners.length !== 1 ||
+        group.selected.filter((key) => key === id).length !== 1 ||
+        draft.arrangements.filter((a) => a.id === id).length !== 1 ||
+        draft.groups.filter((g) => g.id === group.id).length !== 1 ||
+        routes.length !== 1 ||
+        !incoming.length ||
+        !minutes.safeParse(total).success
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["arrangements", index, "transferMinutes"],
+          message: "derive 需要唯一有序首选和对应路线，且有绑定入段，合计不超过 1440 分钟。",
+        });
+        return z.NEVER;
+      }
+      return { ...visit, transferMinutes: total };
+    });
+    return { ...draft, arrangements };
+  });
+
 export type Page = {
   id: string;
   url: string;
@@ -423,7 +481,9 @@ export const timingSchema = z.strictObject({
         maxMinutes: minutes.nullable().describe("确定时与下限相同，未知填 null"),
         anchor: text
           .optional()
-          .describe("本段开始对应的关键事件，时刻待核时用。系统按相邻事件分段核算"),
+          .describe(
+            "只写事件名，不写数字时长和钟点。提前准备的分钟数另列步骤。系统按相邻事件分段核算",
+          ),
         notBefore: time.optional().describe("实际可开始的下界，如首班"),
         startBy: time.optional().describe("最晚开始"),
         finishBy: time.optional().describe("最晚完成"),

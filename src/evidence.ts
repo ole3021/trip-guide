@@ -3,8 +3,7 @@ import type { Review, Page } from "./contract.ts";
 // Collapsing whitespace must not turn the last number of one row and the
 // first number of the next into a single value.
 // Keep English word boundaries so "pm on weekends" cannot become "pmonweekends".
-const normal = (s: string) =>
-  s.replace(/\s+/gu, " ").replace(/(?<![a-z\d]) | (?![a-z\d])/giu, "");
+const normal = (s: string) => s.replace(/\s+/gu, " ").replace(/(?<![a-z\d]) | (?![a-z\d])/giu, "");
 type Arrangement = Review["draft"]["arrangements"][number];
 type Window = NonNullable<Arrangement["session"]>;
 
@@ -168,7 +167,9 @@ export function verifier(sources: Map<string, Page>, issues: Finding[]) {
     )
       evidenceIssue(
         page ? "quote_mismatch" : "missing_source",
-        "的依据缺失或引文与原文不符，请复核 " + sourceId + " 的引用，无法支持就删去相关细节",
+        "的依据缺失或引文与原文不符，请复核 " +
+          sourceId +
+          " 的引用。用能支持结论的原文短句或单行，长段可用 @span(起始原文|||结束原文)，无法支持就删去相关细节",
       );
     if (!claim) return;
     if (

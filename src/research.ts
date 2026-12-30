@@ -60,9 +60,13 @@ export async function readRequest(input: LoomInput, fs: Pick<FileApi, "read">) {
 
 type ResearchContext = Pick<CodeContext, "web" | "signal"> & { storage: Pick<StorageApi, "set"> };
 type Lookup = NonNullable<Page["lookup"]>;
+// A search hit is only a lead. Its URL stays in Run storage, separated from
+// the source IDs and bodies that are eligible for citation.
+export type Lead = { id: string; topic: string; lookup: Lookup; title: string; url: string };
 type Collection<T> = Omit<Research, "pages"> & { pages: T[] };
 export const researchBudget = 20;
 export const explorationBudget = 4;
+export const pageLimit = 12;
 const noPages = "没有可核对的原文，开放、费用、场次和预约规则均待确认";
 const stopSearching = new Set([
   "not_configured",
@@ -132,17 +136,24 @@ export async function collectPages<T extends Omit<Page, "text">>(
     restart,
     project,
     beforeRequest,
+    breadth,
+    picks = [],
+    onLeads,
   }: {
     limit: number;
     exploring: boolean;
     restart?: boolean;
     project: (page: Page, topic: string) => T;
     beforeRequest?: (requests: number, sourceCount: number) => Promise<void>;
+    breadth?: boolean;
+    picks?: Lead[];
+    onLeads?: (hits: Lead[], attempted: ReadonlySet<string>) => void;
   },
 ): Promise<Collection<T>> {
   let requests = previous?.requests ?? 0;
-  const capacity = Math.floor((limit - requests) / 2);
   const pages = restart ? [] : [...(previous?.pages ?? [])];
+  const maxPages = exploring ? 2 : pageLimit;
+  const capacity = Math.min(maxPages - pages.length, Math.floor((limit - requests) / 2));
   let sequence = previous?.sourceCount ?? previous?.pages.length ?? 0;
   type Check = NonNullable<Research["checks"]>[number];
   const checks: Check[] = restart ? [] : [...(previous?.checks ?? [])];
@@ -151,6 +162,14 @@ export async function collectPages<T extends Omit<Page, "text">>(
   let unavailable = previous?.unavailable ?? false;
   if (unavailable && restart) gaps.add("检索不可用，新目的地的公开资料待确认");
   const topics: { lookup: Lookup; urls: string[]; check: Check }[] = [];
+  const hitsForLater: Lead[] = [];
+  // One topic per selected URL preserves the requested order, even when
+  // several leads originally belonged to a single query.
+  for (const hit of picks) {
+    if (!publicSource(hit.url)) continue;
+    const check: Check = { query: hit.topic, status: "deferred", sourceIds: [] };
+    topics.push({ lookup: hit.lookup, urls: [hit.url], check });
+  }
   let scheduled = 0;
   for (const [query, lookup] of queries) {
     context.signal.throwIfAborted();
@@ -216,17 +235,33 @@ export async function collectPages<T extends Omit<Page, "text">>(
       .filter((t) => t.length >= 2 && !/^\d/u.test(t));
     const priority = (hit: { url: string; title: string }) =>
       authority(hit) + tokens.filter((t) => hit.title.toLowerCase().includes(t)).length;
-    const urls = hits.results
+    const ranked = hits.results
       .filter((hit) => publicSource(hit.url))
       .sort((a, b) => priority(b) - priority(a))
-      .map((hit) => hit.url);
+      .slice(0, 5);
+    const urls = ranked.map((hit) => hit.url);
+    if (breadth) {
+      for (const [i, { title, url }] of ranked.entries()) {
+        const label = title
+          .normalize("NFKC")
+          .replace(/[\p{Cc}\p{Cf}]/gu, " ")
+          .trim();
+        if (!label || !safeText(label) || privateLabel.test(label)) continue;
+        hitsForLater.push({
+          id: "h" + (requests * 10 + i),
+          topic: query,
+          lookup,
+          title: label.slice(0, 80),
+          url,
+        });
+      }
+    }
     if (!urls.length) diagnostics.add("部分主题没有可公开引用的页面");
     check.status = "no_page";
     topics.push({ lookup, urls, check });
   }
   const known = new Map(pages.map((page) => [page.url, page]));
   const attempted = new Set(known.keys());
-  const maxPages = exploring ? 2 : 12;
   const hosts = new Set(pages.map((page) => new URL(page.url).hostname));
   type Topic = (typeof topics)[number];
   function sources({ urls, lookup }: Topic) {
@@ -241,7 +276,7 @@ export async function collectPages<T extends Omit<Page, "text">>(
   const canRead = () => !unavailable && requests < limit && pages.length < maxPages;
   // Give each topic a turn. Retry gaps before collecting a second source for
   // any covered topic. Failed attempts cost requests, never usable page slots.
-  for (const count of [1, 2]) {
+  for (const count of breadth || picks.length ? [1] : [1, 2]) {
     let progress = true;
     while (progress && canRead()) {
       progress = false;
@@ -303,7 +338,21 @@ export async function collectPages<T extends Omit<Page, "text">>(
     check.sourceIds = sources(topic);
     if (check.sourceIds.length) check.status = "read";
     else if (unavailable) check.status = "unavailable";
+    if (picks.length) {
+      const prior = checks.find(
+        (row) =>
+          row.query === check.query &&
+          (!row.sourceIds.length ||
+            pages.some((p) => row.sourceIds.includes(p.id) && p.lookup === topic.lookup)),
+      );
+      if (!prior) checks.push(check);
+      else if (check.sourceIds.length) {
+        prior.sourceIds = [...new Set([...prior.sourceIds, ...check.sourceIds])];
+        prior.status = "read";
+      }
+    }
   }
+  onLeads?.(hitsForLater, attempted);
   if (pages.length) gaps.delete(noPages);
   else if (!exploring || unavailable) gaps.add(noPages);
   return {

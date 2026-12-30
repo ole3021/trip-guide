@@ -1,13 +1,13 @@
 import { agent, type WorkflowView } from "@intloom/loom-sdk";
 import { z } from "@intloom/loom-sdk/zod";
-import { text, type EditorialReview } from "./contract.ts";
+import { text, type EditorialReview, type Review } from "./contract.ts";
 import type { Conversation } from "./decisions.ts";
 import { indexResearch, readEvidence } from "./research-tools.ts";
 import { optionTiming, gateLines } from "./decision-timing.ts";
 import { validateTrip } from "./validation.ts";
-import { visitIdea } from "./projection.ts";
+import { projectGuide, visitIdea } from "./projection.ts";
 import { assemble } from "./deliver.ts";
-import { routeAdvice, routeFacts } from "./route.ts";
+import { routeFacts } from "./route.ts";
 
 export const auditSchema = z.strictObject({
   checks: z.array(
@@ -48,7 +48,7 @@ export const audit = agent({
 反向核对每个目标、地点、首选、备选及答复选项的价值与来由。检查它怎样满足某项需要、有何具体玩法、约束与条件。标题、标签或泛泛提及不算交付。核查时间总量、步行、转场和替代可行性。按真实起讫点分别检查单程、连续和每日累计限制，核对分项是否漏段、混入等待或把旅客可接受的上限冒充实际时长。逐个核实原文发布者、对象、时效、例外、否定和相互矛盾处。按用户的取舍区分必要条件与可放弃的细节。缺少前者时不得选为首选，缺少后者时检查活动本身能否独立成立、是否如实说明缺口。未查明不等于不可行。只有已证实的冲突可给 infeasible。
 模拟出发后只能读 reader，按 experience-planning 复核核心体验。能否找到位置、判断何时到、准备什么、现场怎么做和何时离开？选最有影响的意外，如亮灯变化、错过预约、天气或人流变化、餐馆关门，检查是否给出改选信号、行动、额外耗时与后程影响。备选能否保住目标或说明损失？仅有余量才去的项目不得默认选中。指南中 fulfilled 的 experience 和 alternative 须至少引用一处对应首选或可用备选的 how、notes.body 或 idea 中的具体行动。
 单独读一项、换掉前一项、额外加入共享备选时，内容仍应成立。原顺序和转场建议归入安排，预约、当期场次与票务不可套给同址项目、其他日期或收到指南的人。区分关键条件未核实的候选与到场仍会变化的余量。只修正会误导选择或造成遗漏的内容，不为措辞偏好或格式倾向拒绝交付。
-核对原话是否仅要求额外选择。alternative 需要引用未选的独立可用候选，不能把它强塞进首选；只能提供待核候选时，用 gap 引用具体缺口，不得声称已落实。独立判断后再看 brief.needs 的 task，错误归类要报 issues。按 id 而非标题关联每个活动和答复，用 arrangement- 加安排 id、option- 加序号、guide 或 answer。既不可把真正遗漏说成缺口，也不可因不影响决定的次要信息缺失而拒绝交付。每个 brief.needs 中的 id 恰给一条 checks。已解决用 fulfilled，背景、自理、排除与限制被遵守用 respected，说明真实缺口及其影响和核查方法用 gap，遗漏或错误用 failed。缺口须引用读者看得到的具体待核说明或补救办法。已可独立完成一部分时，还要引用可行的安排。未核实的部分不可列为首选。evidence 逐项关联 targets 中的键，并从该目标可见的一个字段摘录足以定位的连续短语 quote。安排键对应其活动、地点或安排内容，选项从 1 起编号。逐项覆盖所有安排（含未选候选）或全部答复选项。同一项可服务多个需求。背景、自理和限制只需核对是否遵守，无需摘录。独立判断交付深度，用户只委托选区域、方式或准备策略时，guide 内的具体建议可以直接满足 support，无需虚构活动。
+核对原话是否仅要求额外选择。alternative 需要引用未选的独立可用候选，不能把它强塞进首选；只能提供待核候选时，用 gap 引用具体缺口，不得声称已落实。独立判断后再看 brief.needs 的 task，错误归类要报 issues。按 id 而非标题关联每个活动和答复，用 arrangement- 加安排 id、option- 加序号、guide 或 answer。既不可把真正遗漏说成缺口，也不可因不影响决定的次要信息缺失而拒绝交付。每个 brief.needs 中的 id 恰给一条 checks。已解决用 fulfilled，背景、自理、排除与限制被遵守用 respected，说明真实缺口及其影响和核查方法用 gap，遗漏或错误用 failed。缺口须引用读者看得到的具体待核说明或补救办法。gap 的摘录来自选项的 condition、tradeoff 或核查与缩减办法，指南来自准备提示正文、分组建议、区段条件、核查或替代行动，安排来自 pending、check、risks 或公告 caveat。已可独立完成一部分时，还要引用可行的安排。未核实的部分不可列为首选。evidence 逐项关联 targets 中的键，并从该目标可见的一个字段摘录足以定位的连续短语 quote。安排键对应其活动、地点或安排内容，选项从 1 起编号。逐项覆盖所有安排（含未选候选）或全部答复选项。同一项可服务多个需求。背景、自理和限制只需核对是否遵守，无需摘录。独立判断交付深度，用户只委托选区域、方式或准备策略时，guide 内的具体建议可以直接满足 support，无需虚构活动。
 issues 只列须修正的具体错误，无错给空数组。不要为了凑齐索引给无关项目挂靠，不要把缺失的选项、用户未作的决定或遗漏的原始需求视为已解决。`,
   resultSchema: auditSchema,
 });
@@ -63,7 +63,7 @@ type Target = {
 
 type Candidate = WorkflowView<EditorialReview, {}>["input"];
 
-function targets({ draft, brief, research }: Candidate) {
+function targets({ draft, brief, research }: Candidate, projected?: readonly { advice: string }[]) {
   const items = new Map<string, Target>();
   if ("decision" in draft) {
     items.set("answer", {
@@ -87,6 +87,11 @@ function targets({ draft, brief, research }: Candidate) {
   } else {
     const routes = draft.routes ?? [];
     const transport = routeFacts(draft);
+    // Reuse the rendered guide at review time. At verdict time project the
+    // same immutable input again, including waits in any quoted budgets.
+    const groups =
+      projected ??
+      (routes.length ? projectGuide({ draft, brief, research } as Review).groups : draft.groups);
     items.set("guide", {
       kind: "explanation",
       caveats: [
@@ -99,8 +104,8 @@ function targets({ draft, brief, research }: Candidate) {
         draft.intro,
         draft.preparation,
         research.gaps,
-        ...draft.groups.flatMap((g) => [g.title, g.date, g.advice]),
-        ...routes.map((r) => routeAdvice(r, draft)),
+        ...draft.groups.flatMap((g) => [g.title, g.date]),
+        ...groups.map((g) => g.advice),
       ],
     });
     const selected = new Set(draft.groups.flatMap((g) => g.selected));
@@ -173,7 +178,7 @@ export function auditInput(trip: Conversation, review: EditorialReview, approved
             })),
           })),
     reader,
-    targets: [...targets(review).keys()],
+    targets: [...targets(review, "groups" in reader ? reader.groups : undefined).keys()],
     sources: indexResearch(research).pages,
   });
 }

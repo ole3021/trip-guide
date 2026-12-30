@@ -4,7 +4,13 @@ import type { Brief, Decision, EditorialReview, Timing } from "./contract.ts";
 import { applies, clockText } from "./evidence.ts";
 import { reporter, type Finding } from "./findings.ts";
 import { minutes } from "./schedule.ts";
-import { flexibleStart, elapsedBounds, timeline, type TimelineSegment } from "./timeline.ts";
+import {
+  flexibleStart,
+  elapsedBounds,
+  timeline,
+  type TimelineRow,
+  type TimelineSegment,
+} from "./timeline.ts";
 
 type Input<T> = WorkflowView<T, {}>["input"];
 type Step = Input<Timing>["steps"][number];
@@ -18,9 +24,50 @@ export function gateLines(timing?: Input<Timing>) {
   return gate ? ["采用前核对 · " + gate.check, "条件不符 · " + gate.fallback] : [];
 }
 
+function openingWait({ earliestWaitMinutes, waitMinutes }: TimelineRow) {
+  if (!earliestWaitMinutes && !waitMinutes) return "";
+  const minimum = waitMinutes === null ? 0 : Math.min(earliestWaitMinutes, waitMinutes);
+  return "另等 " + duration(minimum, earliestWaitMinutes);
+}
+
+// For a windowed connection, elapsed time and waiting are correlated.
+// Use the same solver as onsite limits, with zero-duration endpoints at
+// the preceding activity's finish and the following event's opening.
+function elapsedToEvent(
+  rows: readonly TimelineRow[],
+  chain: readonly TimelineSegment[],
+  first: number,
+  last: number,
+  from: "departure" | "start" | "finish",
+) {
+  const points = rows.slice(first, last + 2);
+  const segments = chain.slice(first, last + 2);
+  const entry = points[0]!;
+  if (from === "finish") {
+    points[0] = {
+      ...entry,
+      earliestStart: entry.earliestFinish,
+      conservativeStart: entry.conservativeFinish,
+    };
+    segments[0] = { id: entry.id, minMinutes: 0, maxMinutes: 0 };
+  } else if (from === "departure") {
+    const origin = entry.earliestStart - entry.earliestWaitMinutes;
+    points[0] = { ...entry, earliestStart: origin, conservativeStart: origin };
+  }
+  const next = chain[last + 1];
+  if (next) segments[segments.length - 1] = { ...next, minMinutes: 0, maxMinutes: 0 };
+  const { lower, upper } = elapsedBounds(points, segments, 0, segments.length - 1);
+  return duration(lower, upper) + "（含另等）";
+}
+
 // Even without clocks, consecutive events give a measurable feasibility test.
 // A bounded subtotal is never presented as a bound on an unverified wait.
-function eventBudgets({ steps, from, to }: Input<Timing>, restStart: number) {
+function eventBudgets(
+  { steps, from, to }: Input<Timing>,
+  restStart: number,
+  rows: readonly TimelineRow[],
+  chain: readonly TimelineSegment[],
+) {
   if (!steps.some((s) => s.anchor)) return [];
   // An overnight stay can dwarf the journey back. Split at the first
   // trailing rest without guessing an arrival time or changing any step.
@@ -29,45 +76,59 @@ function eventBudgets({ steps, from, to }: Input<Timing>, restStart: number) {
   const end = restStart < steps.length ? to + "（餐休结束）" : to;
   const lines: string[] = [];
   let previous = steps[0]?.anchor ?? from;
+  const initialWait = openingWait(rows[0]!);
+  if (steps[0]!.anchor && initialWait) lines.push(from + " → " + previous + " · " + initialWait);
   let start = 0;
-  let low = 0,
-    high = 0,
-    open = false;
-  for (const [i, s] of steps.entries()) {
-    low += s.minMinutes;
-    high += s.maxMinutes ?? s.minMinutes;
-    open ||= s.maxMinutes === null;
+  for (let i = 0; i < steps.length; i++) {
     const next = i === steps.length - 1 ? end : boundary(i + 1);
     if (!next) continue;
-    lines.push(
-      previous +
-        " → " +
-        next +
-        " · 分段预算 " +
-        duration(low, high) +
-        (open ? "，另加待核段超出下限的用时" : ""),
-    );
-    // The end of an activity is often earlier than packing up or leaving.
-    // Carry all intervening segments to the next actual milestone.
-    if (i + 1 < steps.length) {
-      const remaining = steps.slice(start, i + 1);
-      for (const [j, step] of remaining.entries()) {
-        if (step.category !== "activity" || j === remaining.length - 1) continue;
-        const tail = remaining.slice(j + 1);
-        const known = tail.reduce((sum, x) => sum + x.minMinutes, 0);
-        const upper = tail.some((x) => x.maxMinutes === null)
-          ? null
-          : tail.reduce((sum, x) => sum + x.maxMinutes!, 0);
-        lines.push(step.label + "结束 → " + next + " · 后续全部环节 " + duration(known, upper));
-      }
+
+    // Anchors mark starts. Any wait for the next start belongs to the
+    // approach, not to the activity that follows it. Show it separately
+    // because a later arrival can absorb some or all of that wait.
+    const order: string[] = [];
+    const departure = start === 0 && !steps[0]!.anchor;
+    if (departure && initialWait) order.push(initialWait);
+    for (let j = start; j <= i; j++) {
+      const step = steps[j]!;
+      order.push(step.label + (step.maxMinutes === null ? "（核实实际用时）" : ""));
+      const wait = rows[j + 1] && openingWait(rows[j + 1]!);
+      if (wait) order.push(steps[j + 1]!.label + "前" + wait);
     }
+
+    // Each activity must leave enough time for every
+    // remaining step, including the return after the final named event.
+    const tails: string[] = [];
+    let low = 0,
+      high = 0,
+      open = false,
+      waiting = false;
+    for (let j = i; j >= start; j--) {
+      const step = steps[j]!;
+      waiting ||= !!rows[j + 1]?.earliestWaitMinutes;
+      if (step.category === "activity" && (j < i || waiting)) {
+        const remaining = waiting
+          ? elapsedToEvent(rows, chain, j, i, "finish")
+          : duration(low, open ? null : high);
+        tails.push(step.label + "结束 → " + next + " · 后续全部环节 " + remaining);
+      }
+      low += step.minMinutes;
+      high += step.maxMinutes ?? step.minMinutes;
+      open ||= step.maxMinutes === null;
+    }
+    const budget =
+      waiting || (departure && initialWait)
+        ? elapsedToEvent(rows, chain, start, i, departure ? "departure" : "start")
+        : duration(low, high) + (open ? "，另加待核段超出下限的用时，上限待核" : "");
+    lines.push(
+      previous + " → " + next + " · 分段预算 " + budget + " · 依次 " + order.join(" → "),
+      ...tails.reverse(),
+    );
     start = i + 1;
     previous = next;
-    low = high = 0;
-    open = false;
   }
   return [
-    "核对相邻节点的实际间隔。扣除下列预算后，还要容纳额外等候和延误。余量不足时按后文调整。",
+    "核对相邻节点的实际间隔。分段预算已含活动结束后的步骤和列出的等待，不要重复相加。另留延误余量，不足时按后文调整。",
     ...lines,
   ];
 }
@@ -298,14 +359,8 @@ export function evaluateTiming(brief: Input<Brief>, timing: Input<Timing>, nextS
     if (s.category) parts.push(categories[s.category]);
     if (seg.earliestStart) parts.push("不早于 " + at(seg.earliestStart));
     if (seg.latestStart !== undefined) parts.push("最晚开始 " + at(seg.latestStart));
-    if (r.earliestWaitMinutes || r.waitMinutes)
-      parts.push(
-        "另等 " +
-          duration(
-            r.waitMinutes === null ? 0 : Math.min(r.earliestWaitMinutes, r.waitMinutes),
-            r.earliestWaitMinutes,
-          ),
-      );
+    const wait = openingWait(r);
+    if (wait) parts.push(wait);
     if (start !== undefined) parts.push("到 " + value(r.earliestFinish, r.conservativeFinish));
     if (
       seg.latestFinish !== undefined &&
@@ -320,7 +375,7 @@ export function evaluateTiming(brief: Input<Brief>, timing: Input<Timing>, nextS
       );
     lines.push("- " + parts.join(" · "));
   }
-  lines.push(...eventBudgets(timing, restStart), ...gateLines(timing));
+  lines.push(...eventBudgets(timing, restStart, result.rows, chain), ...gateLines(timing));
   return {
     lines,
     issues,

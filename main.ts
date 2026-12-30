@@ -1,5 +1,5 @@
 import { ask, code, loomInputSchema, workflow, type CodeContext } from "@intloom/loom-sdk";
-import type { Brief, Draft, EditorialReview } from "./src/contract.ts";
+import type { Brief, Draft, EditorialReview, Need } from "./src/contract.ts";
 import { deliver, needsRevision, resultSchema } from "./src/deliver.ts";
 import {
   plan,
@@ -7,6 +7,7 @@ import {
   propose,
   scope,
   estimateRoute,
+  studyRoute,
   type proposalSchema,
 } from "./src/planning.ts";
 import { wikidataPoints } from "./src/wikidata.ts";
@@ -19,6 +20,9 @@ import { audit } from "./src/audit.ts";
 import {
   answered,
   assessNeeds,
+  clarifyGuideAnchors,
+  conflictQuestion,
+  expandNeeds,
   priorChoices,
   priorities,
   question,
@@ -47,11 +51,18 @@ type Discovery = {
 // but cannot open another question.
 const maxAnswers = 6;
 
+type Interpretation = Omit<Brief, "needs"> & { needs: (Need | string)[] };
 const confirm = code({
-  async fn({ brief, state }: { brief: Brief; state: Discovery }, context) {
+  async fn({ brief: proposed, state }: { brief: Interpretation; state: Discovery }, context) {
     const { trip, brief: previous } = state;
+    const { needs, issues: unresolved } = expandNeeds(proposed.needs, previous);
+    const brief = clarifyGuideAnchors({ ...proposed, needs });
     const { issues: intent, changes } = assessNeeds(brief, trip, previous);
-    const issues = [...intent, ...checkCommitments(brief, [...trip.notes, ...words(trip)])];
+    const issues = [
+      ...unresolved,
+      ...intent,
+      ...checkCommitments(brief, [...trip.notes, ...words(trip)]),
+    ];
     const updated: Conversation = {
       ...trip,
       turns: (trip.turns ?? []).map((t, i, turns) =>
@@ -75,7 +86,7 @@ const preflight = code({
     const proposed = proposal.conflict
       ? {
           ...proposal,
-          question: [...new Set([proposal.conflict, proposal.question].filter(Boolean))].join("\n"),
+          ...conflictQuestion(proposal.conflict, proposal.question, brief, trip),
         }
       : proposal;
     const open = question(proposed, brief.needs);
@@ -148,12 +159,24 @@ const planningInput = code({
   async fn({ brief, issues }: Discovery, context) {
     if (!brief || issues.length) return { issues };
     return {
+      study:
+        brief.request === "guide" &&
+        brief.mode === "day" &&
+        (brief.dayCount ?? brief.dates.length) > 1 &&
+        !!brief.openChecks?.length &&
+        !brief.conditional?.length,
       priority: priorities(brief),
       issues,
       research: await evidenceIndex(context, undefined, {
         conditional: !!brief.conditional?.length,
       }),
     };
+  },
+});
+
+const refreshResearch = code({
+  async fn(_, context) {
+    return evidenceIndex(context);
   },
 });
 
@@ -205,7 +228,10 @@ async function locate(input: EditorialReview & { maps: string[] }, context: Code
 }
 
 const save = code({
-  async fn(data: Omit<EditorialReview, "research"> & { maps: string[]; original: boolean }, context) {
+  async fn(
+    data: Omit<EditorialReview, "research"> & { maps: string[]; original: boolean },
+    context,
+  ) {
     const input = await locate(
       { ...data, research: await loadResearch(context, data.draft) },
       context,
@@ -226,11 +252,14 @@ const save = code({
 export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSchema })
   .step("load", load)
   .step("orient", orient, { input: (data) => JSON.stringify(data) })
-  .map("seed", ({ requests }, { steps }): Discovery => ({
-    trip: { ...steps.load!, requests, turns: [], changes: [] },
-    issues: [],
-    done: false,
-  }))
+  .map(
+    "seed",
+    ({ requests }, { steps }): Discovery => ({
+      trip: { ...steps.load!, requests, turns: [], changes: [] },
+      issues: [],
+      done: false,
+    }),
+  )
   .repeat(
     "explore",
     (flow) =>
@@ -333,10 +362,15 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
   )
   .step("hints", planningInput, {
     route: {
-      select: (v) => (v.issues.length ? "stop" : "ok"),
-      cases: { stop: "unconfirmed", ok: "current" },
+      select: (v) => (v.issues.length ? "stop" : v.study ? "study" : "ok"),
+      cases: { stop: "unconfirmed", study: "studyRoute", ok: "current" },
     },
   })
+  .step("studyRoute", studyRoute, {
+    input: ({ priority, research }, { steps }) =>
+      JSON.stringify({ ...steps.explore!, priority, research }),
+  })
+  .step("refreshResearch", refreshResearch, { input: () => ({}) })
   .map("current", (_, { steps }) => {
     const { brief, trip, proposal } = steps.explore!;
     return {
@@ -352,7 +386,8 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
   .map("planning", (current, { steps }) => ({
     ...current,
     priority: steps.hints!.priority!,
-    research: steps.hints!.research!,
+    research: steps.refreshResearch ?? steps.hints!.research!,
+    ...(steps.studyRoute && { study: steps.studyRoute }),
   }))
   .step("plan", plan, { input: (input) => JSON.stringify(input) })
   .step("review", review, {
@@ -409,8 +444,8 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
   })
   .step("repair", plan, {
     input: (issues, { steps }) => {
-      const { draft, research, findings } = steps.checkDraft ?? steps.review!;
-      return JSON.stringify({ ...steps.planning!, draft, research, findings, issues });
+      const { packet, ...feedback } = steps.checkDraft ?? steps.review!;
+      return JSON.stringify({ ...steps.planning!, ...feedback, issues });
     },
   })
   .step("reviewRepair", review, {
@@ -418,6 +453,27 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
       ...steps.current!,
       draft,
       author: "repair",
+    }),
+    route: {
+      select: (v) => (v.packet ? "ready" : "fix"),
+      cases: { ready: "examineRepair", fix: "correctRepair" },
+    },
+  })
+  // A revised draft has the same structural and per-author source obligations
+  // as the first draft. A technical correction still needs a new independent review.
+  .step("correctRepair", plan, {
+    input: ({ packet, ...feedback }, { steps }) =>
+      JSON.stringify({
+        ...steps.planning!,
+        ...feedback,
+        issues: [...steps.assessment!, ...feedback.issues],
+      }),
+  })
+  .step("checkRepair", review, {
+    input: ({ draft }, { steps }) => ({
+      ...steps.current!,
+      draft,
+      author: "correctRepair",
     }),
     route: {
       select: (v) => (v.packet ? "ready" : "stop"),
@@ -445,16 +501,20 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
       reviewer: "examineRepair",
       result,
       brief: steps.current!.brief,
-      reviewed: steps.reviewRepair!,
+      reviewed: steps.checkRepair ?? steps.reviewRepair!,
     }),
     route: {
       select: (issues, { steps }) =>
-        issues.length ? "stop" : "decision" in steps.reviewRepair!.draft ? "answer" : "guide",
+        issues.length
+          ? "stop"
+          : "decision" in (steps.checkRepair ?? steps.reviewRepair!).draft
+            ? "answer"
+            : "guide",
       cases: { stop: "unconfirmed", answer: "save", guide: "approved" },
     },
   })
   .map("approved", (_, { steps }) => {
-    const { draft } = steps.reviewRepair ?? steps.checkDraft ?? steps.review!;
+    const { draft } = steps.checkRepair ?? steps.reviewRepair ?? steps.checkDraft ?? steps.review!;
     if ("decision" in draft) throw new Error("仅行程需要整理为指南");
     return draft;
   })
@@ -488,7 +548,13 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
       ...steps.current!,
       draft,
       approved: steps.approved!,
-      author: steps.reviewRepair ? "repair" : steps.checkDraft ? "correctDraft" : "plan",
+      author: steps.checkRepair
+        ? "correctRepair"
+        : steps.reviewRepair
+          ? "repair"
+          : steps.checkDraft
+            ? "correctDraft"
+            : "plan",
     }),
     route: {
       select: (v) => (v.packet ? "ready" : "stop"),
@@ -518,7 +584,7 @@ export default workflow({ inputSchema: loomInputSchema, outputSchema: resultSche
         ? steps.approved!
         : (steps.retryEdit?.draft ??
           steps.edit?.draft ??
-          (steps.reviewRepair ?? steps.checkDraft ?? steps.review!).draft),
+          (steps.checkRepair ?? steps.reviewRepair ?? steps.checkDraft ?? steps.review!).draft),
       notes: steps.current!.trip.notes,
       words: words(steps.current!.trip),
       maps: input.files?.filter(isGazetteer) ?? [],
