@@ -290,6 +290,35 @@ export function expandNeeds(updates: readonly (Need | string)[], previous?: Brie
   return { needs, issues };
 }
 
+function guideAnchor(brief: Brief, id: string) {
+  if (brief.request !== "guide" || !brief.anchors) return;
+  if (brief.anchors.destination === id) return "destination";
+  if (brief.mode !== "free" && brief.anchors.transport === id) return "transport";
+}
+
+// A preference is enough to compare directions. A guide needs a specific
+// decision or delegation. Keep the original statement intact and add a
+// pending question. The proposal can offer more concrete choices.
+export function clarifyGuideAnchors(brief: Brief): Brief {
+  if (!brief.needs || brief.request !== "guide") return brief;
+  const needs = brief.needs.map((need): Need => {
+    const key = guideAnchor(brief, need.id);
+    if (!key || need.decision !== "preference" || !selectable.includes(need.task)) return need;
+    const choice =
+      key === "destination"
+        ? {
+            question: "有想去或不想去的具体地方、一定要体验的内容吗？",
+            options: ["我来说明具体去处、想做的事或排除项", "请按已有偏好代选目的地，说明取舍"],
+          }
+        : {
+            question: "往返和当地转场希望怎么走？",
+            options: ["我来说明交通方式和限制", "请按已有偏好代选交通，说明取舍"],
+          };
+    return { ...need, decision: "unresolved", choice: need.choice ?? choice };
+  });
+  return { ...brief, needs };
+}
+
 export function changesSince(brief: Brief, trip: Conversation, previous: Brief) {
   const issues: string[] = [];
   const changes: Change[] = [];
@@ -345,6 +374,16 @@ export function changesSince(brief: Brief, trip: Conversation, previous: Brief) 
     const after = commitment(next, brief);
     for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
       const k = key as keyof typeof before;
+      // Requiring a decision grants no authority. Only the state may reopen.
+      // All other changed fields, including the expectation, still need proof.
+      if (
+        k === "decision" &&
+        old.decision === "preference" &&
+        next.decision === "unresolved" &&
+        next.choice &&
+        guideAnchor(brief, old.id)
+      )
+        continue;
       const sameVisit =
         calendarChange &&
         key === "fixed" &&

@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Brief, Need } from "../src/contract.ts";
-import { checkNeeds, expandNeeds } from "../src/decisions.ts";
+import {
+  answered,
+  assessNeeds,
+  checkNeeds,
+  clarifyGuideAnchors,
+  expandNeeds,
+  question,
+} from "../src/decisions.ts";
 
 const trip = { today: "2027-04-01", prompt: "北站集合，骑行四天，第二天内完成报名。", notes: [] };
 const origin: Need = {
@@ -59,5 +66,115 @@ test("unchanged references only resolve against the last accepted brief", () => 
   assert.match(
     checkNeeds(expand(["days", { ...origin, expectation: "改去西站" }]), trip, previous).join(),
     /改动须关联/,
+  );
+});
+
+test("a request for a guide reopens only the unresolved scope of a prior preference", () => {
+  const destination: Need = {
+    ...origin,
+    id: "destination",
+    task: "support",
+    decision: "preference",
+    origin: "turn-1",
+    quote: "想看海",
+    expectation: "去沿海地区，未选具体海湾",
+  };
+  const travel: Need = { ...origin, id: "travel", quote: "骑行", expectation: "自己骑行" };
+  const prior: Brief = {
+    ...brief,
+    request: "comparison",
+    needs: [days, destination, travel],
+    anchors: { destination: destination.id, transport: travel.id },
+  };
+  const direction = answered(
+    { primary: "沿岸", comparisons: [], question: "想看什么？" },
+    [],
+    "想看海",
+  );
+  const detail = answered(
+    { primary: "沿岸", comparisons: [], question: "做指南还是比较？" },
+    [],
+    "做份指南",
+    1,
+  );
+  const conversation = { ...trip, turns: [direction, detail] };
+  const request: Need = {
+    ...origin,
+    id: "request",
+    fields: ["request"],
+    origin: detail.turnId,
+    quote: detail.answer,
+    expectation: "做完整指南",
+  };
+  const scope = clarifyGuideAnchors({
+    ...prior,
+    request: "guide",
+    needs: [...prior.needs!, request],
+  });
+  assert.equal(clarifyGuideAnchors(prior), prior);
+  const check = assessNeeds(scope, conversation, prior);
+  assert.deepEqual(check.issues, []);
+  assert.deepEqual(
+    check.changes.map((c) => c.field),
+    ["needs.request", "request"],
+  );
+  const pending = scope.needs![1]!;
+  const { choice, decision, ...kept } = pending;
+  assert.equal(decision, "unresolved");
+  assert.ok(choice);
+  assert.deepEqual({ ...kept, decision: "preference" }, destination);
+  assert.equal(scope.needs![2], travel);
+  const offer = { primary: "沿岸", comparisons: [] };
+  assert.match(question(offer, scope.needs)!.context, /具体地方/);
+  const answer = answered(offer, scope.needs!, "B", 2);
+  assert.deepEqual(answer.optionGroups, [{ id: "destination", codes: ["A", "B"] }]);
+  const selected: Need = {
+    ...destination,
+    decision: "delegated",
+    origin: answer.turnId,
+    quote: "B",
+    expectation: "按偏好代选海湾",
+  };
+  const chosen = { ...scope, needs: [days, selected, travel, request] };
+  assert.deepEqual(
+    checkNeeds(chosen, { ...conversation, turns: [direction, detail, answer] }, scope),
+    [],
+  );
+  assert.equal(question(offer, chosen.needs), undefined);
+  for (const change of [
+    { expectation: "改去内陆" },
+    { decision: "confirmed" as const, choice: undefined },
+  ]) {
+    const edited = { ...scope, needs: [days, { ...pending, ...change }, travel, request] };
+    assert.match(checkNeeds(edited, conversation, prior).join(), /改动须关联/);
+  }
+});
+
+test("a free list can leave travel flexible while a routed guide needs the travel choice", () => {
+  const travel: Need = {
+    ...origin,
+    id: "travel",
+    task: "support",
+    decision: "preference",
+    quote: "骑行",
+    expectation: "倾向骑行",
+  };
+  const b: Brief = {
+    ...brief,
+    request: "guide",
+    anchors: { destination: origin.id, transport: travel.id },
+    needs: [origin, travel],
+  };
+  assert.equal(clarifyGuideAnchors({ ...b, mode: "free" }).needs![1], travel);
+  const scope = clarifyGuideAnchors(b);
+  assert.equal(scope.needs![0], origin);
+  assert.match(scope.needs![1]!.choice!.question, /转场/);
+  const c = scope.needs![1]!;
+  assert.match(
+    checkNeeds({ ...scope, needs: [origin, { ...c, id: "new" }, travel] }, trip, {
+      ...b,
+      needs: [origin, { ...travel, id: "new" }, travel],
+    }).join(),
+    /needs.new.decision/,
   );
 });

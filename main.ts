@@ -20,6 +20,7 @@ import { audit } from "./src/audit.ts";
 import {
   answered,
   assessNeeds,
+  clarifyGuideAnchors,
   conflictQuestion,
   expandNeeds,
   priorChoices,
@@ -55,7 +56,7 @@ const confirm = code({
   async fn({ brief: proposed, state }: { brief: Interpretation; state: Discovery }, context) {
     const { trip, brief: previous } = state;
     const { needs, issues: unresolved } = expandNeeds(proposed.needs, previous);
-    const brief = { ...proposed, needs };
+    const brief = clarifyGuideAnchors({ ...proposed, needs });
     const { issues: intent, changes } = assessNeeds(brief, trip, previous);
     const issues = [
       ...unresolved,
