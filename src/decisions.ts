@@ -6,26 +6,22 @@ import type { Brief, Need } from "./contract.ts";
 const selectable = ["experience", "alternative", "support"];
 
 type Choice = NonNullable<Need["choice"]>;
-type Orientation = {
-  summary: string;
-  scenes: string[];
-  firstChoice: string;
-  tradeoff: string;
-  sixthTradeoff?: string | undefined;
-  choices?: Choice[] | undefined;
-  question?: string | undefined;
-};
-type Proposal = {
+export type Proposal = {
+  assumptions?: string[] | undefined;
   primary: string;
   comparisons: string[];
   choices?: (Choice & { need?: string })[] | undefined;
   question?: string | undefined;
 };
 
-type View = WorkflowView<Orientation | Proposal, {}>["input"] | undefined;
+type View = WorkflowView<Proposal, {}>["input"] | undefined;
 type Needs = WorkflowView<Need[], {}>["input"];
 
 export type Turn = {
+  turnId: string;
+  candidates: readonly string[];
+  assumptions?: readonly string[];
+  rejected?: string;
   context: string;
   question: string;
   answer: string;
@@ -36,27 +32,34 @@ export type Conversation = {
   notes: readonly string[];
   today: string;
   requests?: readonly { id: string; quote: string; open: boolean }[];
-  clarify?: Turn;
-  decide?: Turn;
-  refine?: Turn | undefined;
+  turns?: readonly Turn[];
+  changes?: readonly Change[];
+  assumptions?: readonly string[];
+};
+
+export type Change = {
+  field: string;
+  before: string | null;
+  after: string | null;
+  turnId: string;
+  quote: string;
 };
 
 function present(view: View, needs: Needs) {
-  const context =
-    view && "summary" in view
-      ? [view.summary, ...view.scenes, view.firstChoice, view.tradeoff, view.sixthTradeoff]
-      : view
-        ? [view.primary, ...view.comparisons].map((s, i) => "方案" + (i + 1) + " · " + s)
-        : [];
+  const candidates = view ? [view.primary, ...view.comparisons] : [];
+  const context = candidates.map((s, i) => "方案" + (i + 1) + " · " + s);
   // A missing proposed replacement never drops an unresolved preference.
   const choices = new Map<string, WorkflowView<Choice, {}>["input"]>();
   for (const need of needs) if (need.choice) choices.set(need.id, need.choice);
   for (const item of view?.choices ?? []) {
     const id = "need" in item && typeof item.need === "string" ? item.need : undefined;
+    const known = needs.find((n) => n.id === id);
+    // A new decision (e.g. travel mode) can be discovered during exploration.
     if (
-      id &&
-      !needs.some(
-        (n) => n.id === id && selectable.includes(n.task) && (n.decision === "unresolved" || n.decision === "preference"),
+      known &&
+      !(
+        selectable.includes(known.task) &&
+        (known.decision === "unresolved" || known.decision === "preference")
       )
     )
       continue;
@@ -85,20 +88,15 @@ function present(view: View, needs: Needs) {
         .join("\n"),
   );
   return {
+    candidates,
     optionGroups,
     ask: {
       mode: "text" as const,
-      context:
-        (groups.length && view && "primary" in view && !view.question
-          ? []
-          : context.filter(Boolean)
-        )
-          .concat(groups)
-          .join("\n\n") || "再选一个方向",
+      context: [...context, ...groups].join("\n\n") || "再选一个方向",
       question: [
         ...(groups.length ? ["请按喜欢的方向选择。"] : []),
         view?.question,
-        "可以组合、全否、另提想法或让我代选。",
+        "可以直接回答、说明不合适的原因或授权代选。输入 /stop 只看有条件的建议。",
       ]
         .filter(Boolean)
         .join("\n"),
@@ -110,9 +108,16 @@ export function question(view: View, needs: Needs = []) {
   return present(view, needs)?.ask;
 }
 
-export function answered(view: View, needs: Needs, answer: string) {
-  const { ask, optionGroups } = present(view, needs)!;
-  return { ...ask, answer, optionGroups };
+export function answered(view: View, needs: Needs, answer: string, index = 0): Turn {
+  const { ask, candidates, optionGroups } = present(view, needs)!;
+  return {
+    ...ask,
+    turnId: "turn-" + (index + 1),
+    candidates,
+    answer,
+    optionGroups,
+    ...(view?.assumptions ? { assumptions: view.assumptions } : {}),
+  };
 }
 
 const decisions: Record<Need["task"], readonly Need["decision"][]> = {
@@ -137,7 +142,7 @@ function matchesChoice(need: Need, turn: Turn) {
       .toUpperCase()
       .match(/\d*[A-D]/gu) ?? [];
   const group = turn.optionGroups?.find((item) => item.id === need.id);
-  return group?.codes.some((code) => selected.includes(code) && given.includes(code)) ?? false;
+  return !!group && selected.every((code) => group.codes.includes(code) && given.includes(code));
 }
 
 function commitment(need: Need, brief: Brief) {
@@ -145,57 +150,181 @@ function commitment(need: Need, brief: Brief) {
   return { ...decision, fixed: brief.fixed.find((f) => f.id === need.fixedId) };
 }
 
-function timing({ mode, dates, dayCount, limits }: Brief) {
-  // In "area" mode the limit covers the whole route. A checklist only
-  // needs each individual option to fit, even with the same numbers.
-  return { mode: limits.length ? mode : undefined, dates, dayCount, limits };
+const protectedFields = ["mode", "dates", "dayCount", "limits", "budget", "request"] as const;
+type Protected = (typeof protectedFields)[number];
+
+// Codes authorize only the option actually displayed. A plain agreement needs
+// an explicit question about that field. Meaning and negation are audited separately.
+function supports(field: Protected, need: Need, turn: Turn, brief: Brief) {
+  if (!need.fields?.includes(field)) return false;
+  const agreement = /^(?:好[的啊]?|行|同意|可以|没问题|是的?|yes|ok|\d*[A-D])(?:[。！.!])?$/iu.test(
+    need.quote.trim(),
+  );
+  const group = turn.optionGroups?.find((g) => g.id === need.id);
+  const option = group?.codes.includes(need.quote.toUpperCase())
+    ? turn.context.split("\n").find((line) => line.startsWith(need.quote.toUpperCase() + " · "))
+    : undefined;
+  const source = agreement ? (option ?? turn.question) : need.quote;
+  if (field === "dayCount" && brief.mode === "day") {
+    const n = brief.dayCount ?? brief.dates.length;
+    const names = ["", "一", "[二两]", "三", "四", "五", "六", "七", "八", "九", "十"];
+    return new RegExp(
+      "(?:^|[^0-9])(?:" + n + (names[n] ? "|" + names[n] : "") + ")\\s*(?:天|日游|days?)",
+      "iu",
+    ).test(source.normalize("NFKC"));
+  }
+  const markers = {
+    dates: /日期|[年月日号周天]|date|day|\d[-/]/iu,
+    dayCount: /天|日|日期|day|date/iu,
+    mode: /按天|分区|清单|天|日程|行程|day|area|list/iu,
+    limits: /时间|时|分|点|步行|走|早|晚|全程|景区|[0-9]:|hour|min|walk|time/iu,
+    budget: /预算|元|块|钱|费用|[¥￥$]|budget|cost/iu,
+    request: /指南|攻略|行程|建议|比较|对比|方案|只问|guide|plan|compare/iu,
+  };
+  return markers[field].test(source);
 }
 
-function checkChanges(brief: Brief, trip: Conversation, previous: Brief, original = previous) {
+// Supplying dates for the same numbered days changes their representation.
+// Compare day-scoped commitments and limits by position before asking for a
+// second authorization to change their content.
+function numbered<T extends { day?: number | undefined; date?: string | undefined }>(
+  value: T,
+  dates: string[],
+) {
+  const { date, day, ...rest } = value;
+  return { ...rest, day: date ? dates.indexOf(date) + 1 : day };
+}
+
+function numberedLimits({ limits, dates, dayCount }: Brief) {
+  // Called only for a same-length transition where one side has dates.
+  // Merge a common limit and any stricter day-specific constraint.
+  const rows = limits.map((limit) => numbered(limit, dates));
+  return Array.from({ length: dayCount ?? dates.length }, (_, i) =>
+    ["full", "onsite"].map((scope) => {
+      const active = rows.filter(
+        (l) => (l.scope ?? "full") === scope && (!l.day || l.day === i + 1),
+      );
+      return {
+        maxMinutes: Math.min(...active.map((l) => l.maxMinutes ?? Infinity)),
+        maxWalkingMinutes: Math.min(...active.map((l) => l.maxWalkingMinutes ?? Infinity)),
+        start:
+          active
+            .map((l) => l.available?.start ?? "")
+            .sort()
+            .at(-1) ?? "",
+        end: active.map((l) => l.available?.end ?? "24:00").sort()[0] ?? "24:00",
+      };
+    }),
+  );
+}
+
+export function changesSince(brief: Brief, trip: Conversation, previous: Brief) {
   const issues: string[] = [];
+  const changes: Change[] = [];
+  const turn = trip.turns?.at(-1);
   const current = brief.needs ?? [];
-  const initial = original.needs ?? [];
   const prior = previous.needs ?? [];
-  const ids = new Set([...initial, ...prior].map((n) => n.id));
-  for (const id of ids) {
-    const next = current.find((n) => n.id === id);
+  const dateOwner =
+    turn && !isDeepStrictEqual(previous.dates, brief.dates)
+      ? current.find((n) => n.origin === turn.turnId && supports("dates", n, turn, brief))
+      : undefined;
+  const calendarChange =
+    dateOwner &&
+    brief.mode === "day" &&
+    previous.mode === "day" &&
+    (brief.dayCount ?? brief.dates.length) === (previous.dayCount ?? previous.dates.length);
+  function record(field: string, before: unknown, after: unknown, owner?: Need) {
+    if (isDeepStrictEqual(before, after)) return;
+    if (
+      !turn ||
+      !owner ||
+      owner.origin !== turn.turnId ||
+      !turn.answer.includes(owner.quote) ||
+      !matchesChoice(owner, turn)
+    ) {
+      issues.push(field + " 改动须关联本轮对应原话，其他决定原样保留。");
+      return;
+    }
+    changes.push({
+      field,
+      before: JSON.stringify(before) ?? null,
+      after: JSON.stringify(after) ?? null,
+      turnId: turn.turnId,
+      quote: owner.quote,
+    });
+  }
+  for (const old of prior) {
+    const next = current.find((n) => n.id === old.id);
     if (!next) {
-      issues.push(id + " 仍需保留，已放弃的请明确标记。");
+      issues.push(old.id + " 仍需保留，已放弃的请明确标记。");
       continue;
     }
-    // A partially answered round may have gone straight to refine. Protect
-    // actual new answers, never let a silent edit become the new baseline.
-    const earlier = prior.find((n) => n.id === id);
-    const start = initial.find((n) => n.id === id);
-    const decided =
-      earlier?.origin === "decide" &&
-      trip.decide?.answer.includes(earlier.quote) &&
-      matchesChoice(earlier, trip.decide);
-    const before = decided || !start ? commitment(earlier!, previous) : commitment(start, original);
-    const fixedId = start?.fixedId ?? before.fixedId;
-    if (fixedId && next.task === "fixed" && next.fixedId !== fixedId)
-      issues.push(id + " 改选其他体验时不得改写已定事项的归属");
-    if (isDeepStrictEqual(before, commitment(next, brief))) continue;
-    if (next.origin !== "refine" && (next.origin !== "decide" || decided))
-      issues.push(id + " 更改或结束选择须逐项关联本轮回答，其他决定原样保留");
-  }
-  const timingBase = prior.some((n) => n.task === "constraint" && n.origin === "decide")
-    ? previous
-    : original;
-  if (
-    !isDeepStrictEqual(timing(brief), timing(timingBase)) &&
-    !current.some(
-      (n) =>
-        (n.task === "constraint" ||
-          timingBase.needs?.some((old) => old.id === n.id && old.task === "constraint")) &&
-        (n.origin === "refine" || (timingBase === original && n.origin === "decide")),
+    if (
+      old.fixedId &&
+      next.task !== "fixed" &&
+      !/(?:取消|撤|放弃|退[款票订]|改期|不[去留要]|自理|不用保留|cancel|drop|skip)/iu.test(
+        next.quote,
+      )
     )
-  )
-    issues.push("更改日期、天数、时间、步行上限或其适用范围须保留对应约束及本轮原话依据");
-  return issues;
+      issues.push(old.id + " 须确认撤销或调整已定事项，不能由其他回答推断。");
+    if (old.fixedId && next.task === "fixed" && old.fixedId !== next.fixedId)
+      issues.push(old.id + " 不得改写已定事项的归属");
+    const before = commitment(old, previous);
+    const after = commitment(next, brief);
+    for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+      const k = key as keyof typeof before;
+      const sameVisit =
+        calendarChange &&
+        key === "fixed" &&
+        before.fixed &&
+        after.fixed &&
+        isDeepStrictEqual(
+          numbered(before.fixed, previous.dates),
+          numbered(after.fixed, brief.dates),
+        );
+      record("needs." + old.id + "." + key, before[k], after[k], sameVisit ? dateOwner : next);
+    }
+  }
+  for (const need of current)
+    if (!prior.some((n) => n.id === need.id) && need.origin === turn?.turnId)
+      record("needs." + need.id, undefined, commitment(need, brief), need);
+  for (const field of protectedFields) {
+    if (isDeepStrictEqual(brief[field], previous[field])) continue;
+    const equivalent =
+      calendarChange &&
+      (field === "dayCount" ||
+        (field === "limits" && isDeepStrictEqual(numberedLimits(previous), numberedLimits(brief))));
+    const owner = equivalent
+      ? dateOwner
+      : current.find((n) => turn && n.origin === turn.turnId && supports(field, n, turn, brief));
+    if (!owner)
+      issues.push(
+        field + " 请逐项给出日期、天数、预算、时间、步行上限或适用范围变更的本轮原话依据。",
+      );
+    else record(field, previous[field], brief[field], owner);
+  }
+  // Two dated itineraries both omit dayCount. Their length still needs
+  // separate approval when adding or dropping days.
+  if (previous.dates.length && brief.dates.length && previous.dates.length !== brief.dates.length) {
+    const owner = current.find(
+      (n) => turn && n.origin === turn.turnId && supports("dayCount", n, turn, brief),
+    );
+    record("dayCount", previous.dates.length, brief.dates.length, owner);
+  }
+  for (const key of ["destination", "transport"] as const) {
+    const before = previous.anchors?.[key],
+      after = brief.anchors?.[key];
+    record(
+      "anchors." + key,
+      before,
+      after,
+      current.find((n) => n.id === (after ?? before)),
+    );
+  }
+  return { issues, changes };
 }
 
-export function checkNeeds(brief: Brief, trip: Conversation, previous?: Brief, original?: Brief) {
+export function assessNeeds(brief: Brief, trip: Conversation, previous?: Brief) {
   const issues = checkCalendar(brief);
   const needs = brief.needs ?? [];
   const ids = new Set(needs.map((n) => n.id));
@@ -205,23 +334,45 @@ export function checkNeeds(brief: Brief, trip: Conversation, previous?: Brief, o
     if (![trip.prompt, ...trip.notes].some((input) => input.includes(request.quote)))
       issues.push(request.id + " 初始摘录与用户材料不符");
     if (!need) issues.push(request.id + " 初始委托遗漏，已撤回也须标明");
-    else if (
-      request.open &&
-      !need.choice &&
-      brief.request === "guide" &&
-      (need.origin === "prompt" || need.origin === "notes")
-    )
+    else if (request.open && !need.choice && (need.origin === "prompt" || need.origin === "notes"))
       issues.push(request.id + " 重要方向未定，须提供选项");
   }
-  if (previous) issues.push(...checkChanges(brief, trip, previous, original));
+  const revision = previous ? changesSince(brief, trip, previous) : { issues: [], changes: [] };
+  issues.push(...revision.issues);
+  const latest = trip.turns?.at(-1);
+  if (brief.stop && !(latest?.answer ?? trip.prompt).includes(brief.stop))
+    issues.push("停止追问需要本轮原话依据。");
+  if (brief.rejected && !latest?.answer.includes(brief.rejected))
+    issues.push("请保留本轮否决的实际原话。");
+  if (
+    latest &&
+    /全否|都不(?:去|想|要|喜欢)|换一批|全部否决|none of these/iu.test(latest.answer) &&
+    !brief.rejected
+  )
+    issues.push("请记录本轮否决和原因，提出不同方向。");
+  if (brief.anchors) {
+    for (const [key, id] of Object.entries(brief.anchors)) {
+      const anchor = needs.find((n) => n.id === id);
+      if (!id && (brief.request !== "guide" || (key === "transport" && brief.mode === "free")))
+        continue;
+      if (
+        !anchor ||
+        (brief.request === "guide" &&
+          !["confirmed", "delegated", "constraint", "unresolved"].includes(anchor.decision))
+      )
+        issues.push(key + " 须指向具体决定、硬约束、明确代选或待决问题，不能依据推测定案。");
+    }
+    if (brief.anchors.destination && brief.anchors.destination === brief.anchors.transport)
+      issues.push("目的地和交通须分别记录原话与授权。");
+  }
   for (const need of needs) {
     const { origin, quote, fixedId, task } = need;
+    const turn = trip.turns?.find((t) => t.turnId === origin);
     const sources =
-      origin === "notes" ? trip.notes : [origin === "prompt" ? trip.prompt : trip[origin]?.answer];
+      origin === "notes" ? trip.notes : [origin === "prompt" ? trip.prompt : turn?.answer];
     if (!sources.some((source) => source?.includes(quote)))
       issues.push(need.id + " 的依据必须来自对应原话或实际回答。");
-    else if ((origin === "decide" || origin === "refine") && !matchesChoice(need, trip[origin]!))
-      issues.push(need.id + " 选项须对应本项实际分组");
+    else if (turn && !matchesChoice(need, turn)) issues.push(need.id + " 选项须对应本项实际分组");
     if (
       task === "fixed"
         ? !brief.fixed.some((f) => f.id === fixedId && quote.includes(f.name))
@@ -231,7 +382,7 @@ export function checkNeeds(brief: Brief, trip: Conversation, previous?: Brief, o
     if (!decisions[task].includes(need.decision)) issues.push(need.id + " 决策状态与实际委托不符");
     if (
       (need.decision === "unresolved") !== !!need.choice ||
-      (need.choice && brief.request !== "guide")
+      (need.choice && brief.request === "question")
     )
       issues.push(need.id + " 只为未决重要体验提供选项，已有决定或单纯比较无需确认。");
   }
@@ -239,7 +390,11 @@ export function checkNeeds(brief: Brief, trip: Conversation, previous?: Brief, o
     if (needs.filter((n) => n.fixedId === fixed.id).length !== 1)
       issues.push(fixed.id + " 已定事项须有一项独立的保留要求。");
   }
-  return issues;
+  return { issues: [...new Set(issues)], changes: revision.changes };
+}
+
+export function checkNeeds(brief: Brief, trip: Conversation, previous?: Brief) {
+  return assessNeeds(brief, trip, previous).issues;
 }
 
 // Give independent requests their first source before secondary detail consumes the budget.

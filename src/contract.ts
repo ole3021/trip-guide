@@ -36,7 +36,11 @@ export const needsSchema = z
     z.strictObject({
       id,
       actor: text.describe("受影响的人和适用范围，不写身份信息"),
-      origin: z.enum(["prompt", "notes", "clarify", "decide", "refine"]),
+      origin: z.string().regex(/^(?:prompt|notes|turn-[1-9]\d*)$/),
+      fields: z
+        .array(z.enum(["dates", "dayCount", "mode", "limits", "budget", "request"]))
+        .optional()
+        .describe("这条原话直接约束或授权改变的字段，不从其他选择推断"),
       quote: text.describe("从 origin 逐字摘取连续原话，选项序号取用户回答"),
       task: z.enum([
         "experience",
@@ -72,6 +76,18 @@ export type Need = z.infer<typeof needsSchema>[number];
 
 export const briefSchema = z.strictObject({
   needs: needsSchema.optional(),
+  region: text.max(100).optional().describe("稳定的公开地理范围，换目的地才改变"),
+  anchors: z
+    .strictObject({
+      destination: id.nullable(),
+      transport: id.nullable(),
+    })
+    .optional()
+    .describe("指向目的地与交通的需求 id。仅当与委托无关时用 null"),
+  budget: text.optional().describe("用户给出的预算边界和范围，不作推算"),
+  stop: text.optional().describe("明确不想再回答时，摘录对应的本轮原话"),
+  rejected: text.optional().describe("本轮否决的原话，包含用户说出的理由"),
+  conditional: z.array(text).optional().describe("由工作流登记的待决条件"),
   purpose: text,
   flexible: text,
   mode,
@@ -94,6 +110,10 @@ export const briefSchema = z.strictObject({
     z.strictObject({
       date: date.optional().describe("有日历时按日期"),
       day: day.optional().describe("按天且日期未定时，从 1 起。每天都适用的限制可省略 day"),
+      scope: z
+        .enum(["full", "onsite"])
+        .optional()
+        .describe("默认含往返，仅明确限制游览时填 onsite"),
       available: window.optional(),
       maxMinutes: minutes
         .min(1)
@@ -111,6 +131,19 @@ export const briefSchema = z.strictObject({
     .describe("按重要性排序，每条只查一个对象的一项条件，关键词要短"),
 });
 export type Brief = z.infer<typeof briefSchema>;
+
+// A first pass before researching a detailed itinerary. No clock times are invented.
+export const outlineSchema = z.array(
+  z.strictObject({
+    start: text,
+    end: text,
+    coreMinutes: minutes.describe("含核心活动与内部移动"),
+    travelMinutes: minutes.describe("抵达和返程，住宿时算到住处"),
+    reserveMinutes: minutes.describe("额外用餐、休息及缓冲"),
+    condition: text,
+    criticalUnknown: text.optional().describe("缺少哪项关键条件、影响和核查办法"),
+  }),
+);
 
 const note = z.strictObject({ label: text, body: text });
 export const featureLabels = {
@@ -136,6 +169,39 @@ const feature = z.enum(Object.keys(featureLabels) as Feature[]);
 const unique = (ids: string[]) => ids.length === new Set(ids).size;
 const quote = text.min(6).max(350).describe("read 原文连续短摘，交付前移除");
 const detail = z.strictObject({ claim: text, quote });
+const route = z.strictObject({
+  groupId: id,
+  start: text,
+  end: text,
+  endAtLastStop: z.boolean().optional().describe("行程范围确实止于最后一站，无离场或返程"),
+  core: z.array(id).min(1).optional().describe("不可省略的首选安排"),
+  reduced: z
+    .strictObject({
+      omit: z.array(id).min(1),
+      condition: text.describe("何时删减、改走路径及影响，保留其余转场预算"),
+    })
+    .optional(),
+  legs: z.array(
+    z.strictObject({
+      kind: z.enum(["travel", "parking", "shuttle", "wait", "meal", "rest", "buffer"]),
+      label: text.describe("公开区段与具体方式"),
+      before: id.optional().describe("计入此首选的转场，省略则为最后一站之后"),
+      minMinutes: minutes,
+      maxMinutes: minutes.min(1),
+      walkingMinutes: minutes.optional().describe("入段步行已计入对应安排，末段另加"),
+      departBy: time.optional().describe("末班等最晚出发时刻，须有对应交通依据"),
+      condition: text.describe("适用前提、变化后果及调整"),
+      basis: z.enum(["source", "estimate", "unknown"]),
+      fact: detail.extend({ sourceId: id }).optional(),
+      check: text.optional(),
+      fallback: z
+        .strictObject({ action: text, maxMinutes: minutes.min(1) })
+        .optional()
+        .describe("条件未核时，独立成立且不超出本段预留的替代做法"),
+    }),
+  ),
+});
+export type Route = z.infer<typeof route>;
 const announcement = z.strictObject({
   sourceId: id,
   first: date,
@@ -182,6 +248,7 @@ const arrangement = z.strictObject({
   session: window.optional(),
   announcement: announcement.optional(),
   fixedId: id.optional(),
+  optional: z.boolean().optional().describe("有余量才考虑，不能默认选中"),
   durationMinutes: minutes.min(1),
   walkingMinutes: minutes,
   transferMinutes: minutes,
@@ -211,6 +278,7 @@ export const draftSchema = z.strictObject({
   activities: z.array(activity).min(1),
   arrangements: z.array(arrangement).min(1),
   groups: z.array(group).min(1),
+  routes: z.array(route).optional(),
 });
 export type Draft = z.infer<typeof draftSchema>;
 export type Page = {
@@ -246,7 +314,7 @@ export type Review = {
 };
 
 // The reader receives references and display facts, never research text or the user's evidence.
-const guideShape = draftSchema.extend({
+const guideShape = draftSchema.omit({ routes: true }).extend({
   schemaVersion: z.literal(3),
   dayCount: day.optional(),
   places: z.array(
@@ -260,7 +328,7 @@ const guideShape = draftSchema.extend({
   activities: z.array(activity.extend({ facts: z.array(proof.omit({ quote: true })) })).min(1),
   arrangements: z
     .array(
-      arrangement.omit({ fixedId: true }).extend({
+      arrangement.omit({ fixedId: true, optional: true }).extend({
         announcement: announcement
           .omit({ quote: true })
           .extend({
@@ -293,7 +361,7 @@ export const guideSchema = guideShape.superRefine((guide, ctx) => {
 
 // A decision has no route or reader state. Delivery keeps the route format separate.
 export const decisionSchema = z.strictObject({
-  decision: z.enum(["comparison", "question", "infeasible"]),
+  decision: z.enum(["comparison", "question", "infeasible", "conditional"]),
   title: text,
   conclusion: text,
   options: z

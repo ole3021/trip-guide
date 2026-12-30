@@ -143,6 +143,8 @@ test("pending key survives failure, replay, update and early deletion keep crede
     new Response(null, { status: 204 }),
   ];
   t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+    // Inspect the actual fetch arguments. Bun loses credentials on Request construction.
+    assert.equal(options.credentials, "omit");
     calls.push(new Request(url, options));
     return queue.shift()!;
   });
@@ -162,7 +164,6 @@ test("pending key survives failure, replay, update and early deletion keep crede
   assert.equal(key, calls[1]!.headers.get("idempotency-key"));
   assert.equal(calls[1]!.headers.has("authorization"), false);
   assert.equal(calls[1]!.redirect, "error");
-  assert.equal(calls[1]!.credentials, "omit");
   assert.equal(calls[1]!.url, origin + "/api/trips");
   assert.equal(await calls[1]!.text(), JSON.stringify({ guide, timeZone: "Asia/Shanghai" }));
   assert.doesNotMatch(JSON.stringify(published), new RegExp(token + "|" + key));

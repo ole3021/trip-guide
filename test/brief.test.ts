@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { briefSchema, type Brief, type Need } from "../src/contract.ts";
-import { answered, checkNeeds, question, type Conversation } from "../src/decisions.ts";
+import {
+  answered,
+  assessNeeds,
+  checkNeeds,
+  question,
+  type Conversation,
+} from "../src/decisions.ts";
 
 const trip: Conversation = {
   today: "2027-01-01",
@@ -76,12 +82,13 @@ test("the same brief distinguishes preferences, open decisions, delegation, fixe
 
 const selected: Need = {
   ...need("photo", "1A", "confirmed", "experience"),
-  origin: "decide",
+  origin: "turn-1",
   expectation: "拍倒影",
 };
 const decide = answered(undefined, pending.needs, "1A，演出都不要，换一批");
 const partial = {
   ...pending,
+  rejected: "演出都不要，换一批",
   needs: [
     walk,
     lake,
@@ -93,7 +100,7 @@ const partial = {
 };
 
 test("a reply must use its own displayed group and the user's words, not a proposal or another reply", () => {
-  const replied = { ...trip, decide };
+  const replied = { ...trip, turns: [decide] };
   assert.deepEqual(checkNeeds(partial, replied, pending), []);
   for (const quote of ["1A", "A", "器乐"]) {
     const other: Need = { ...selected, id: "show", quote };
@@ -125,37 +132,44 @@ test("an extra choice discovered during research cannot settle another request",
   const chosen: Need = {
     ...lake,
     decision: "confirmed",
-    origin: "decide",
+    origin: "turn-1",
     quote: "3B",
     expectation: "市区湖边",
   };
   const needs = [walk, chosen, tea, lunch, selected, show];
-  assert.deepEqual(checkNeeds({ ...pending, needs }, { ...trip, decide: answer }, pending), []);
+  assert.deepEqual(checkNeeds({ ...pending, needs }, { ...trip, turns: [answer] }, pending), []);
   const invalid = { ...pending, needs: [...needs.slice(0, -1), { ...chosen, id: show.id }] };
-  assert.match(checkNeeds(invalid, { ...trip, decide: answer }, pending).join(), /show.*分组/);
+  assert.match(checkNeeds(invalid, { ...trip, turns: [answer] }, pending).join(), /show.*分组/);
   const typo = answered(proposal, pending.needs, "11A 和 3B");
   assert.match(
-    checkNeeds({ ...pending, needs }, { ...trip, decide: typo }, pending).join(),
+    checkNeeds({ ...pending, needs }, { ...trip, turns: [typo] }, pending).join(),
     /photo.*分组/,
   );
 });
 
 test("refine can delegate, reject or change plans while preserving the unrelated first answer", () => {
-  const refine = answered(undefined, partial.needs, "演出你定，午饭自理，步行最多20分钟");
+  const refine = answered(undefined, partial.needs, "演出你定，午饭自理，步行最多20分钟", 1);
   const revised: Brief = {
     ...partial,
+    rejected: undefined,
     limits: [{ maxWalkingMinutes: 20 }],
     needs: [
-      { ...walk, origin: "refine", quote: "步行最多20分钟", expectation: "最多走20分钟" },
+      {
+        ...walk,
+        fields: ["limits"],
+        origin: "turn-2",
+        quote: "步行最多20分钟",
+        expectation: "最多走20分钟",
+      },
       { ...lake, query: "西湖景色" },
       tea,
-      { ...need("lunch", "午饭自理", "excluded", "excluded"), origin: "refine" },
+      { ...need("lunch", "午饭自理", "excluded", "excluded"), origin: "turn-2" },
       selected,
-      { ...need("show", "演出你定", "delegated", "experience"), origin: "refine" },
+      { ...need("show", "演出你定", "delegated", "experience"), origin: "turn-2" },
     ],
   };
-  const current = { ...trip, decide, refine };
-  assert.deepEqual(checkNeeds(revised, current, partial, pending), []);
+  const current = { ...trip, turns: [decide, refine] };
+  assert.deepEqual(checkNeeds(revised, current, partial), []);
   for (const edit of [
     { ...selected, actor: "同行者" },
     { ...selected, expectation: "改拍街头" },
@@ -163,19 +177,16 @@ test("refine can delegate, reject or change plans while preserving the unrelated
     photo,
   ]) {
     const needs = revised.needs!.map((n) => (n.id === "photo" ? edit : n));
-    assert.match(
-      checkNeeds({ ...revised, needs }, current, partial, pending).join(),
-      /photo.*保留/,
-    );
+    assert.match(checkNeeds({ ...revised, needs }, current, partial).join(), /photo.*保留/);
   }
 });
 
 test("an unauthorized intermediate edit cannot become the baseline after a second question", () => {
-  const refine = answered(undefined, partial.needs, "B");
-  const current = { ...trip, decide, refine };
+  const refine = answered(undefined, partial.needs, "B", 1);
+  const current = { ...trip, turns: [decide, refine] };
   const resolved: Need = {
     ...need("show", "B", "confirmed", "experience"),
-    origin: "refine",
+    origin: "turn-2",
     expectation: "木偶戏",
   };
   const replaced: Need = { ...lake, decision: "confirmed", expectation: "一定要去西湖" };
@@ -184,20 +195,182 @@ test("an unauthorized intermediate edit cannot become the baseline after a secon
     limits: [{ maxWalkingMinutes: 120 }],
     needs: partial.needs.map((n) => (n.id === lake.id ? replaced : n)),
   };
-  const issues = checkNeeds(
-    { ...altered, needs: [...altered.needs.slice(0, -1), resolved] },
-    current,
-    altered,
-    pending,
-  ).join();
+  // Each intermediate brief is checked before any new offer. A failed
+  // correction must still be measured against the last accepted brief.
+  const issues = checkNeeds(altered, { ...trip, turns: [decide] }, pending).join();
   assert.match(issues, /lake.*保留/);
   assert.match(issues, /步行上限/);
   const restored = { ...pending, needs: [walk, lake, tea, lunch, selected, resolved] };
-  assert.deepEqual(checkNeeds(restored, current, altered, pending), []);
-  assert.match(
-    checkNeeds({ ...restored, mode: "free" }, current, altered, pending).join(),
-    /适用范围/,
-  );
+  assert.deepEqual(checkNeeds(restored, current, partial), []);
+  assert.match(checkNeeds({ ...restored, mode: "free" }, current, partial).join(), /适用范围/);
   const swapped = { ...restored, fixed: [{ ...pending.fixed[0]!, reserved: true }] };
-  assert.match(checkNeeds(swapped, current, altered, pending).join(), /tea.*保留/);
+  assert.match(checkNeeds(swapped, current, partial).join(), /tea.*保留/);
+});
+
+test("unregistered transport is displayed and cannot grant time, spending or booking changes", () => {
+  const prior: Brief = { ...pending, mode: "day", dayCount: 2, budget: "1000元以内" };
+  const proposal = {
+    primary: "古村慢游",
+    comparisons: ["海边日落"],
+    choices: [{ need: "transport", question: "怎样去？", options: ["自己开车", "坐高铁"] }],
+  };
+  const first = answered(proposal, prior.needs!, "只自驾，不坐高铁");
+  assert.match(first.context, /方案2.*海边日落[\s\S]*3A · 自己开车/);
+  const transport = {
+    ...need("transport", "只自驾，不坐高铁", "constraint", "constraint"),
+    origin: first.turnId,
+  };
+  const changed: Brief = { ...prior, needs: [...prior.needs!, transport] };
+  const current = { ...trip, turns: [first] };
+  assert.deepEqual(checkNeeds(changed, current, prior), []);
+  for (const row of [
+    transport,
+    { ...transport, fields: ["dayCount", "budget", "limits"] as const },
+  ]) {
+    const forged: Brief = {
+      ...changed,
+      limits: [],
+      dayCount: 3,
+      budget: "2000元",
+      needs: [...prior.needs!, { ...row, fields: row.fields ? [...row.fields] : undefined }],
+    };
+    const errors = checkNeeds(forged, current, prior).join();
+    for (const field of ["dayCount", "budget", "limits"]) assert.match(errors, new RegExp(field));
+  }
+  const abandoned = {
+    ...tea,
+    fixedId: undefined,
+    decision: "excluded" as const,
+    task: "excluded" as const,
+    origin: first.turnId,
+    quote: transport.quote,
+  };
+  assert.match(
+    checkNeeds(
+      { ...changed, fixed: [], needs: changed.needs!.map((n) => (n.id === "tea" ? abandoned : n)) },
+      current,
+      prior,
+    ).join(),
+    /撤销/,
+  );
+});
+
+test("a new duration binds to the exact approval turn and a different group's codes cannot authorize it", () => {
+  const prior: Brief = { ...pending, mode: "day", dayCount: 2 };
+  const offer = {
+    primary: "两天只去一处",
+    comparisons: ["增加一天保留两处"],
+    question: "可以延长到三天吗？",
+  };
+  const first = answered(offer, prior.needs!, "同意");
+  const current = { ...trip, turns: [first] };
+  const consent: Need = {
+    ...need("duration", "同意", "constraint", "constraint"),
+    origin: first.turnId,
+    fields: ["dayCount"],
+  };
+  const revised = { ...prior, dayCount: 3, needs: [...prior.needs!, consent] };
+  const result = assessNeeds(revised, current, prior);
+  assert.deepEqual(result.issues, []);
+  assert.deepEqual(
+    result.changes.find((c) => c.field === "dayCount"),
+    {
+      field: "dayCount",
+      turnId: "turn-1",
+      before: "2",
+      after: "3",
+      quote: "同意",
+    },
+  );
+  assert.match(checkNeeds({ ...revised, dayCount: 4 }, current, prior).join(), /dayCount/);
+  const crossed = answered(undefined, pending.needs, "1A 和 2B");
+  const wrong = {
+    ...partial,
+    rejected: undefined,
+    needs: partial.needs.map((n) =>
+      n.id === "photo" ? { ...selected, quote: crossed.answer } : n,
+    ),
+  };
+  assert.match(checkNeeds(wrong, { ...trip, turns: [crossed] }, pending).join(), /photo.*分组/);
+});
+
+test("an open assignment cannot be silently confirmed by switching the output to comparison", () => {
+  const falseConfirmation: Brief = {
+    ...pending,
+    request: "comparison",
+    needs: [
+      walk,
+      lake,
+      tea,
+      lunch,
+      { ...photo, decision: "confirmed", choice: undefined },
+      { ...show, decision: "confirmed", choice: undefined },
+    ],
+  };
+  assert.equal(checkNeeds(falseConfirmation, trip).filter((x) => x.includes("重要方向")).length, 2);
+});
+
+test("confirming dates migrates equivalent limits and fixed visits without relaxing them", () => {
+  const before: Brief = {
+    ...pending,
+    mode: "day",
+    dayCount: 2,
+    fixed: [{ ...pending.fixed[0]!, day: 2 }],
+    limits: [{ day: 2, maxWalkingMinutes: 30 }, { maxMinutes: 300 }],
+  };
+  const dates = ["2027-01-01", "2027-01-02"];
+  const answer = dates.join(" 到 ");
+  const turn = answered({ primary: "两天", comparisons: [], question: "哪两天？" }, [], answer);
+  const current = { ...trip, turns: [turn] };
+  const after: Brief = {
+    ...before,
+    dayCount: undefined,
+    dates,
+    needs: [
+      ...before.needs!,
+      {
+        ...need("when", answer, "constraint", "constraint"),
+        fields: ["dates"],
+        origin: turn.turnId,
+      },
+    ],
+    fixed: [{ ...pending.fixed[0]!, date: dates[1] }],
+    limits: [
+      { date: dates[1], maxWalkingMinutes: 30, maxMinutes: 300 },
+      { date: dates[0], maxMinutes: 300 },
+    ],
+  };
+  const { issues, changes } = assessNeeds(after, current, before);
+  assert.deepEqual(issues, []);
+  assert.ok(changes.some((c) => c.field === "needs.tea.fixed" && c.quote === answer));
+  assert.match(
+    checkNeeds({ ...after, limits: after.limits.slice(1) }, current, before).join(),
+    /limits/,
+  );
+  assert.match(
+    checkNeeds({ ...after, dates: [...dates, "2027-01-03"] }, current, before).join(),
+    /dayCount/,
+  );
+  const shift = answered(
+    { primary: "调整日期", comparisons: [], question: "哪天出发？" },
+    [],
+    "改到1月2号",
+    1,
+  );
+  const switched = {
+    ...after,
+    dates: [...dates, "2027-01-03"],
+    needs: after.needs!.map((n) =>
+      n.id === "when" ? { ...n, origin: shift.turnId, quote: shift.answer } : n,
+    ),
+  };
+  assert.match(checkNeeds(switched, { ...trip, turns: [turn, shift] }, after).join(), /dayCount/);
+  assert.match(
+    checkNeeds(
+      { ...after, fixed: [{ ...pending.fixed[0]!, date: dates[0] }] },
+      current,
+      before,
+    ).join(),
+    /tea.fixed/,
+  );
 });

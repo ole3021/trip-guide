@@ -2,10 +2,11 @@ import { code } from "@intloom/loom-sdk";
 import { auditInput, auditIssues, type Audit } from "./audit.ts";
 import type { Brief, Draft, EditorialReview } from "./contract.ts";
 import type { Conversation } from "./decisions.ts";
-import { clockText, pricesMatch, reservationRule } from "./evidence.ts";
-import { publicTextIssues } from "./public.ts";
+import { clockText, pricesMatch, reservationRule, transportSchedule } from "./evidence.ts";
+import { privateLabel, publicTextIssues } from "./public.ts";
 import { approvedCopy } from "./edition.ts";
 import { indexResearch, loadResearch, readIds } from "./research-tools.ts";
+import { routeSourceIds } from "./route.ts";
 import { canReview, prepareValidation } from "./validation.ts";
 
 type Proposal = {
@@ -16,9 +17,7 @@ type Proposal = {
 };
 
 export function words(trip: Conversation) {
-  return [trip.prompt, trip.clarify?.answer, trip.decide?.answer, trip.refine?.answer].filter(
-    (s): s is string => !!s,
-  );
+  return [trip.prompt, ...(trip.turns ?? []).map((t) => t.answer)].filter(Boolean);
 }
 
 export function unreadSources(draft: EditorialReview["draft"], read: string[]) {
@@ -28,6 +27,7 @@ export function unreadSources(draft: EditorialReview["draft"], read: string[]) {
       : [
           ...draft.activities.flatMap((a) => a.facts.map((f) => f.sourceId)),
           ...draft.arrangements.flatMap((a) => (a.announcement ? [a.announcement.sourceId] : [])),
+          ...routeSourceIds(draft),
         ];
   return [...new Set(refs)].filter((id) => !read.includes(id));
 }
@@ -36,20 +36,28 @@ export function unreadSources(draft: EditorialReview["draft"], read: string[]) {
 // need an original already read by the proposing Agent. Retain traveler-supplied limits.
 export const checkOffer = code({
   async fn(
-    { offer, trip }: { offer: { context: string; question: string }; trip: Conversation },
+    { offer, trip }: { offer: { context: string; question: string } | null; trip: Conversation },
     context,
   ) {
+    if (!offer) return [];
     const issues = publicTextIssues(offer);
+    const displayed = offer.context + "\n" + offer.question;
+    if (privateLabel.test(displayed.normalize("NFKC")))
+      issues.push("请从选项与问题中移除个人资料。");
     const ids = await readIds(context, "propose");
     const pages = ids.length ? (await loadResearch(context)).pages : [];
     const sources = pages.filter((p) => ids.includes(p.id) && p.lookup !== "experience");
     const original = [...words(trip), ...trip.notes].join("。");
-    for (const line of (offer.context + "\n" + offer.question).split(/[。；，,;\n]/u)) {
+    for (const line of displayed.split(/[。；，,;\n]/u)) {
       const rule = reservationRule(line);
       const times = clockText(line).match(/\d\d:\d\d|\d{4}-\d{2}-\d{2}|\d{1,2}月\d{1,2}日/gu) ?? [];
       if (!rule && !times.length && pricesMatch(line, "")) continue;
+      // A requested return deadline is not evidence for a published departure.
+      const clocks = times.filter((t) => t.includes(":"));
+      const scheduled = clocks.length > 0 && transportSchedule.test(line);
       if (
         !rule &&
+        !scheduled &&
         times.every((t) => clockText(original).includes(t)) &&
         pricesMatch(line, original)
       )
@@ -59,6 +67,12 @@ export const checkOffer = code({
           ({ text }) =>
             times.every((t) => clockText(text).includes(t)) &&
             pricesMatch(line, text) &&
+            (!scheduled ||
+              text
+                .split(/[。；\n]/u)
+                .some(
+                  (s) => transportSchedule.test(s) && clocks.every((t) => clockText(s).includes(t)),
+                )) &&
             (!rule || text.split(/[。；\n]/u).some((s) => reservationRule(s) === rule)),
         )
       ) {
@@ -74,7 +88,7 @@ export const checkOffer = code({
 export const review = code({
   async fn(input: Proposal & { author: string; approved?: Draft }, context) {
     const { trip, brief, topics, draft, author, approved } = input;
-    const research = await loadResearch(context);
+    const research = await loadResearch(context, draft);
     const candidate = {
       brief,
       topics,

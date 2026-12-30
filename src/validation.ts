@@ -12,6 +12,9 @@ const reportSchema = z.strictObject({
       durationMinutes: z.number(),
       walkingMinutes: z.number(),
       transferMinutes: z.number(),
+      minDurationMinutes: z.number().exactOptional(),
+      onsiteMinutes: z.number().exactOptional(),
+      reducedMinutes: z.number().exactOptional(),
     }),
   ),
   issues: z.array(
@@ -69,7 +72,7 @@ export async function prepareValidation(
 export const validateTrip = code({
   name: "validateTrip",
   description:
-    "核对当前送审稿的时间、转场、步行、引用和交付约束。只检查当前稿，无需提交行程。totals 汇总各有序分组的首选。数字时刻从当日零点起算，单位分钟。仍须独立审查原意和证据含义。",
+    "核对当前送审稿的时间、转场、步行、引用和交付约束。只检查当前稿，无需提交行程。totals 按有序分组汇总首选。完整路线的 durationMinutes 取各段上限，含往返、缓冲和空档，另列估算下限、现场时长和可用的删减方案总时长。数字时刻从当日零点起算，单位分钟。仍须独立审查原意和证据含义。",
   inputSchema: z.strictObject({}),
   outputSchema: reportSchema,
   async fn(_, context) {

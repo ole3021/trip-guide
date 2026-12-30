@@ -4,6 +4,7 @@ import type { EditorialReview, Review } from "./contract.ts";
 import { reviewAdvice } from "./editorial.ts";
 import { readerFindings } from "./reader.ts";
 import { projectGuide } from "./projection.ts";
+import { routeFindings } from "./route.ts";
 import { checkCalendar } from "./calendar.ts";
 import { publicSource, publicTextIssues, safeText } from "./public.ts";
 
@@ -20,6 +21,7 @@ import {
   applies,
   omittedEntry,
   statedHours,
+  transportSchedule,
 } from "./evidence.ts";
 export { checkCommitments } from "./commitments.ts";
 
@@ -31,6 +33,8 @@ function guideFindings(review: Review, totals?: RouteTotals[]) {
   const { brief, research, draft } = review;
   const issues = reviewAdvice(review);
   const issue = reporter(issues);
+  if (brief.conditional?.length || brief.needs?.some((n) => n.decision === "unresolved"))
+    issue("conditional_only", "关键选择或路线前提尚未确定，只可交付注明条件的建议。", ["guide"]);
   if (brief.request && brief.request !== "guide")
     issue("request_kind", "用户仅要求比较或答疑，请直接回答，不安排行程", ["guide"], {
       request: brief.request,
@@ -194,7 +198,8 @@ function guideFindings(review: Review, totals?: RouteTotals[]) {
   }
   for (const id of fixed.keys())
     if (!kept.has(id)) issue("missing_commitment", id + " 保留项遗漏", [id]);
-  issues.push(...readerFindings(projectGuide(review), brief.limits, totals));
+  routeFindings(review, sources, issues);
+  issues.push(...readerFindings(projectGuide(review), brief.limits, totals, draft.routes));
   if (!brief.fixed.every((f) => safeText(f.name)))
     issue("public_text", "已定事项含私人信息、链接或嵌入内容，需移除", ["brief"]);
   return issues;
@@ -211,6 +216,8 @@ export function documentFindings(review: EditorialReview, totals?: RouteTotals[]
     (reason) => finding("public_text", reason, ["answer"]),
   );
   const issue = reporter(issues);
+  if (brief.conditional?.length && draft.decision !== "conditional")
+    issue("conditional_only", "尚有关键条件待核实，须交代影响、核查与改选办法。", ["answer"]);
   const sources = indexById(research.pages, "来源", issues);
   const verify = verifier(sources, issues);
   if (
@@ -244,7 +251,8 @@ export function documentFindings(review: EditorialReview, totals?: RouteTotals[]
         );
       if (
         page?.lookup === "experience" &&
-        /开放时间|停止入场|票价|预约规则|入场费|每人\s*\d+/.test(fact.claim)
+        (/开放时间|停止入场|票价|预约规则|入场费|每人\s*\d+/.test(fact.claim) ||
+          transportSchedule.test(fact.claim))
       )
         issue("experience_rule", label + " 规则请引用可靠发布方", [label, fact.sourceId]);
       verify(label, fact.sourceId, fact);
@@ -275,13 +283,23 @@ export function documentFindings(review: EditorialReview, totals?: RouteTotals[]
       if (!pricesMatch(part, relevant.map((f) => f.quote).join("。")))
         issue("price_statement", "费用须有对应金额和单位的引文", [target]);
       const time = clockText(part);
+      const transport = transportSchedule.test(part);
       if (
+        transport ||
         /(?:营业|开放|闭馆|闭园|开场|开馆|关门)(?:时间)?(?:为|至|是|:)?\s*\d\d:\d\d|\d\d:\d\d\s*(?:闭馆|闭园|关门|开馆|开场)/u.test(
           time,
         )
       ) {
         for (const value of time.match(/\d\d:\d\d/gu) ?? []) {
-          if (!relevant.some((f) => clockText(f.quote).includes(value)))
+          if (
+            !relevant.some(
+              (f) =>
+                clockText(f.quote).includes(value) &&
+                (!transport ||
+                  (sources.get(f.sourceId)?.lookup !== "experience" &&
+                    transportSchedule.test(f.claim))),
+            )
+          )
             issue("time_statement", "正式时刻 " + value + " 缺少对应的适用依据", [target], {
               time: value,
             });

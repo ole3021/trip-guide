@@ -1,6 +1,7 @@
 import type { Guide, Review } from "./contract.ts";
 import { bookingParty } from "./commitments.ts";
 import { closingEntry, statedHours } from "./evidence.ts";
+import { routeAdvice, routeFacts, routeSourceIds } from "./route.ts";
 
 export function visitIdea(idea: string, reservedEvidence?: string) {
   const party = reservedEvidence && bookingParty(reservedEvidence);
@@ -9,31 +10,43 @@ export function visitIdea(idea: string, reservedEvidence?: string) {
 
 export function projectGuide(review: Review, example = false): Omit<Guide, "version"> {
   const { brief, research, draft } = review;
+  const { routes, ...content } = draft;
+  const traffic = routeFacts(draft);
   const refs = new Set(draft.activities.flatMap((a) => a.facts.map((f) => f.sourceId)));
   for (const a of draft.arrangements) if (a.announcement) refs.add(a.announcement.sourceId);
+  for (const id of routeSourceIds(draft)) refs.add(id);
   return {
     schemaVersion: 3,
     example,
     mode: brief.mode,
     ...(brief.dayCount !== undefined ? { dayCount: brief.dayCount } : {}),
     availability: "unknown" as const,
-    ...draft,
+    ...content,
     places: draft.places.map(({ id, name, city, area, location }) => {
       const place = { id, name, ...(city ? { city } : {}), area, location };
       const point = Object.hasOwn(review.points ?? {}, id) ? review.points![id] : undefined;
       return point ? { ...place, point } : place;
     }),
-    groups: draft.groups.map((g) => ({ ...g, unordered: brief.mode === "free" || !!g.unordered })),
+    groups: draft.groups.map((g) => {
+      const route = routes?.find((r) => r.groupId === g.id);
+      return {
+        ...g,
+        advice: route ? g.advice + "\n" + routeAdvice(route, draft) : g.advice,
+        unordered: brief.mode === "free" || !!g.unordered,
+      };
+    }),
     activities: draft.activities.map((a) => ({
       ...a,
-      facts: a.facts.map(({ quote, ...fact }) => {
-        if (fact.kind !== "standing") return fact;
-        const lastAdmission = fact.lastAdmission ?? closingEntry(quote);
-        const hours = fact.hours ?? statedHours(quote);
-        return { ...fact, ...(lastAdmission && { lastAdmission }), ...(hours && { hours }) };
-      }),
+      facts: a.facts
+        .map(({ quote, ...fact }) => {
+          if (fact.kind !== "standing") return fact;
+          const lastAdmission = fact.lastAdmission ?? closingEntry(quote);
+          const hours = fact.hours ?? statedHours(quote);
+          return { ...fact, ...(lastAdmission && { lastAdmission }), ...(hours && { hours }) };
+        })
+        .concat(traffic.get(a.id) ?? []),
     })),
-    arrangements: draft.arrangements.map(({ fixedId, announcement, ...a }) => {
+    arrangements: draft.arrangements.map(({ fixedId, announcement, optional, ...a }) => {
       const req = brief.fixed.find((item) => item.id === fixedId);
       return {
         ...a,

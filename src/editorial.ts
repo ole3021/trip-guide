@@ -62,6 +62,18 @@ export function reviewAdvice({ brief, draft, topics = [], notes = [], words = []
     draft.intro,
     ...draft.preparation.flatMap((note) => [note.label, note.body]),
     ...draft.groups.flatMap((g) => [g.advice, g.title]),
+    ...(draft.routes ?? []).flatMap((r) => [
+      r.start,
+      r.end,
+      r.reduced?.condition ?? "",
+      ...r.legs.flatMap((l) => [
+        l.label,
+        l.condition,
+        l.check ?? "",
+        l.fact?.claim ?? "",
+        l.fallback?.action ?? "",
+      ]),
+    ]),
   ];
   const inspect = (id: string, parts: string[], proof: string, tea = false) => {
     for (const sentence of parts.flatMap((s) => s.split(/[。！\n]/u))) {

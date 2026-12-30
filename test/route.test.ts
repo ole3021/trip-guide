@@ -1,0 +1,529 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { draftSchema, guideSchema, type Review, type Route } from "../src/contract.ts";
+import { assemble, renderGuide } from "../src/deliver.ts";
+import { routeCheck } from "../src/route.ts";
+import { validationReport } from "../src/validation.ts";
+import { checkGuide } from "../src/validate.ts";
+
+function travel(label: string, minMinutes: number, maxMinutes = minMinutes): Route["legs"][number] {
+  return {
+    kind: "travel",
+    label,
+    minMinutes,
+    maxMinutes,
+    basis: "estimate",
+    condition: "按平峰预留",
+  };
+}
+
+function trip(): Review {
+  return {
+    brief: {
+      request: "guide",
+      mode: "day",
+      dates: [],
+      dayCount: 1,
+      fixed: [],
+      purpose: "逛古村后坐火车回家",
+      flexible: "午后可删去散步",
+      overview: "河畔",
+      focus: ["河畔步道", "车站接驳"],
+      limits: [{ maxMinutes: 300 }],
+    },
+    research: { pages: [], gaps: [] },
+    draft: {
+      title: "河畔半日",
+      intro: "午前逛完",
+      preparation: [],
+      places: [],
+      groups: [
+        {
+          id: "visit",
+          title: "岸边",
+          pool: ["a", "b", "c"],
+          selected: ["a", "b"],
+          advice: "保留回站时间",
+        },
+      ],
+      activities: ["a", "b", "c"].map((id, i) => ({
+        id,
+        name: ["街市", "沿岸散步", "慢游"][i]!,
+        summary: "慢慢看",
+        features: ["stroll"],
+        why: "看看老街",
+        how: "顺河走",
+        notes: [{ label: "休息", body: "长椅" }],
+        facts: [],
+        risks: [],
+        check: "天气恶劣则返站",
+      })),
+      arrangements: [
+        {
+          id: "a",
+          activityId: "a",
+          idea: "先去",
+          durationMinutes: 100,
+          transferMinutes: 0,
+          walkingMinutes: 20,
+        },
+        {
+          id: "b",
+          activityId: "b",
+          idea: "再走走",
+          durationMinutes: 120,
+          transferMinutes: 30,
+          walkingMinutes: 20,
+        },
+        {
+          id: "c",
+          activityId: "c",
+          idea: "有余量时才去",
+          durationMinutes: 150,
+          transferMinutes: 30,
+          walkingMinutes: 20,
+          optional: true,
+        },
+      ],
+      routes: [
+        {
+          groupId: "visit",
+          start: "入口",
+          end: "市区",
+          core: ["a"],
+          legs: [
+            { ...travel("换乘", 30), before: "b" },
+            { ...travel("返回车站", 60), walkingMinutes: 8 },
+            travel("火车返程", 180, 240),
+          ],
+          reduced: { omit: ["b"], condition: "晚到时从街市直接乘车，回站预留不变" },
+        },
+      ],
+    },
+  };
+}
+
+test("preflight compares full-day and on-site constraints, rejects incomplete or uncertain outlines without inventing infeasibility", () => {
+  const { brief } = trip();
+  const example = {
+    start: "入口",
+    end: "市区",
+    coreMinutes: 250,
+    travelMinutes: 240,
+    reserveMinutes: 20,
+    condition: "午餐留时间",
+  };
+  assert.match(routeCheck(brief, undefined).join(), /预估/);
+  assert.match(routeCheck(brief, [example]).join(), /510 分钟.*300/);
+  assert.match(routeCheck(brief, [{ ...example, criticalUnknown: "返程接驳" }]).join(), /待核实/);
+  assert.deepEqual(routeCheck({ ...brief, mode: "free" }), []);
+  assert.deepEqual(routeCheck({ ...brief, request: "comparison" }), []);
+  brief.limits[0]!.scope = "onsite";
+  assert.deepEqual(routeCheck(brief, [example]), []);
+  brief.limits.push({ day: 1, available: { start: "08:00", end: "16:00" } });
+  assert.match(routeCheck(brief, [example]).join(), /510 分钟.*480/);
+});
+
+test("250 minutes plus a 60-minute station transfer and 180–240 minutes by rail cannot fit a 300-minute trip", () => {
+  const review = trip();
+  draftSchema.parse(review.draft);
+  const report = validationReport(review);
+  assert.deepEqual(report.totals, [
+    {
+      groupId: "visit",
+      minDurationMinutes: 490,
+      durationMinutes: 550,
+      walkingMinutes: 48,
+      transferMinutes: 330,
+      onsiteMinutes: 250,
+      reducedMinutes: 430,
+    },
+  ]);
+  assert.equal(report.ok, false);
+  assert.equal(
+    report.issues.find((i) => i.rule === "schedule_duration")?.facts.durationMinutes,
+    550,
+  );
+  review.brief.limits[0]!.scope = "onsite";
+  assert.deepEqual(checkGuide(review), []);
+  review.brief.limits.push({ maxMinutes: 550, maxWalkingMinutes: 48 });
+  assert.deepEqual(checkGuide(review), []);
+  review.brief.limits[1]!.maxWalkingMinutes = 47;
+  assert.match(checkGuide(review).join(), /步行负担超限/);
+});
+
+test("an approach and tail constrain arrival and departure but stay outside an on-site-only time window", () => {
+  const review = trip();
+  review.draft.arrangements[0]!.transferMinutes = 90;
+  review.draft.routes![0]!.legs.unshift({ ...travel("抵达", 70, 90), before: "a" });
+  review.brief.limits = [{ scope: "onsite", available: { start: "10:00", end: "14:10" } }];
+  assert.deepEqual(checkGuide(review), []);
+  review.brief.limits.push({ available: { start: "08:30", end: "19:09" } });
+  assert.equal(
+    validationReport(review).issues.find((i) => i.rule === "schedule_return_window")?.facts.finish,
+    1150,
+  );
+  review.brief.limits[1]!.available!.end = "19:10";
+  const report = validationReport(review);
+  assert.deepEqual(report.issues, []);
+  assert.equal(report.totals[0]!.durationMinutes, 640);
+  assert.equal(report.totals[0]!.minDurationMinutes, 560);
+  assert.equal(report.totals[0]!.onsiteMinutes, 250);
+});
+
+test("waiting fits inside a gap once and changing a linked visit still reserves the return", () => {
+  const review = trip();
+  const [a, b] = review.draft.arrangements;
+  review.brief.dates = ["2027-01-01"];
+  delete review.brief.dayCount;
+  review.draft.groups[0]!.date = "2027-01-01";
+  review.brief.limits = [{ date: "2027-01-01", maxMinutes: 580 }];
+  a!.suggested = { start: "09:00", end: "10:40" };
+  b!.suggested = { start: "11:40", end: "13:40" };
+  review.draft.routes![0]!.legs.unshift({ ...travel("午饭", 15, 30), kind: "meal", before: "b" });
+  b!.transferMinutes += 30;
+  assert.deepEqual(checkGuide(review), []);
+  assert.equal(validationReport(review).totals[0]!.minDurationMinutes, 520);
+  delete b!.suggested;
+  b!.alternatives = ["c"];
+  review.draft.arrangements[2]!.transferMinutes = 60;
+  const clash = validationReport(review).issues.find((i) => i.rule === "schedule_duration");
+  assert.deepEqual(clash?.objects, ["visit", "b", "c"]);
+  assert.equal(clash?.facts.durationMinutes, 610);
+});
+
+test("route omissions, transfer mismatches, optional defaults and dropping a core visit cannot pass", () => {
+  const review = trip();
+  review.brief.limits = [];
+  const route = review.draft.routes![0]!;
+  const group = review.draft.groups[0]!;
+  const bad = () => validationReport(review).issues.map((i) => i.rule);
+  review.draft.routes = [];
+  assert.deepEqual(bad(), ["route_missing"]);
+  review.draft.routes = [route];
+  route.legs.splice(1);
+  assert.ok(bad().includes("route_end"));
+  route.endAtLastStop = true;
+  assert.deepEqual(bad(), []);
+  route.legs[0]!.maxMinutes = 20;
+  assert.ok(bad().includes("route_range"));
+  assert.ok(bad().includes("route_transfer"));
+  route.legs[0]!.before = "c";
+  assert.ok(bad().includes("route_order"));
+  route.reduced!.omit = ["a"];
+  assert.ok(bad().includes("route_reduction"));
+  group.selected.push("c");
+  assert.ok(bad().includes("optional_selection"));
+  delete review.draft.arrangements[2]!.optional;
+  assert.ok(bad().includes("optional_selection"));
+});
+
+test("transfer evidence is date-checked, linked in unchanged reader v3 and stripped of private excerpts", () => {
+  const review = trip();
+  review.brief.limits = [];
+  const leg = review.draft.routes![0]!.legs[1]!;
+  const quote = "返站接驳途经南门，末班 17:00 发车";
+  leg.kind = "shuttle";
+  leg.departBy = "17:00";
+  leg.basis = "source";
+  leg.fact = { sourceId: "bus", quote, claim: "返站接驳末班 17:00 发车" };
+  review.research.pages.push({
+    id: "bus",
+    text: quote,
+    url: "https://example.org/bus",
+    lookup: "reference",
+    retrievedAt: "2026-12-30T12:00:00Z",
+    truncated: false,
+  });
+  assert.deepEqual(checkGuide(review), []);
+  const guide = assemble(review);
+  guideSchema.parse(guide);
+  assert.doesNotMatch(JSON.stringify(guide), /"routes"|"optional"|"quote"|途经南门/);
+  assert.equal(guide.activities[1]!.facts[0]!.kind, "background");
+  assert.equal(guide.activities[1]!.facts[0]!.sourceId, "bus");
+  assert.match(guide.groups[0]!.advice, /火车返程.*180–240 分钟/);
+  assert.match(renderGuide(guide), /末班 17:00 发车 \[\^bus\]/);
+  assert.deepEqual(guide.groups[0]!.selected, ["a", "b"]);
+  const page = review.research.pages[0]!;
+  page.lookup = "experience";
+  assert.match(checkGuide(review).join(), /发布方/);
+  page.lookup = "reference";
+  page.text = "仅限 2026-01-01，" + quote;
+  assert.match(checkGuide(review).join(), /日期/);
+  page.text = quote;
+  leg.fact.claim = "末班 18:00 发车";
+  assert.match(checkGuide(review).join(), /数字/);
+  leg.fact.quote = "末班 18:00 发车";
+  assert.match(checkGuide(review).join(), /原文不符/);
+  delete leg.fact;
+  delete leg.departBy;
+  leg.basis = "unknown";
+  assert.match(checkGuide(review).join(), /核查办法/);
+  leg.condition = "末班 18:00 发车";
+  assert.match(checkGuide(review).join(), /正式交通时刻/);
+  leg.condition = "若停开改用预留车辆";
+  leg.check = "查看当天公告";
+  assert.match(checkGuide(review).join(), /独立替代/);
+  leg.fallback = { action: "乘预留车辆", maxMinutes: 61 };
+  assert.match(checkGuide(review).join(), /独立替代/);
+  leg.fallback.maxMinutes = 60;
+  assert.deepEqual(checkGuide(review), []);
+  leg.check = "订单号 TRAVEL-123";
+  assert.match(checkGuide(review).join(), /私人/);
+});
+
+test("generated day guides cannot use unordered to bypass route checks, legacy examples remain readable", () => {
+  const review = trip();
+  review.brief.limits = [];
+  delete review.draft.routes;
+  review.draft.groups[0]!.unordered = true;
+  assert.match(checkGuide(review).join(), /有序路线/);
+  delete review.brief.request;
+  assert.deepEqual(checkGuide(review), []);
+});
+
+test("travel-only day keeps its transfer, optional stop and source without adding a default activity", () => {
+  const review = trip();
+  review.brief.dayCount = 2;
+  review.brief.limits = [{ day: 2, maxMinutes: 359 }];
+  review.draft.groups[0]!.pool.pop();
+  review.draft.groups.push({
+    id: "return",
+    title: "返程",
+    advice: "先到站",
+    selected: [],
+    pool: ["c"],
+  });
+  const quote = "返程接驳需在站前广场乘车";
+  review.draft.routes!.push({
+    groupId: "return",
+    start: "市区",
+    end: "出发地",
+    legs: [
+      {
+        ...travel("乘车去机场", 45, 60),
+        basis: "source",
+        fact: { sourceId: "bus", quote, claim: "站前广场乘车" },
+      },
+      travel("乘机返程含值机缓冲", 240, 300),
+    ],
+  });
+  review.research.pages.push({
+    id: "bus",
+    text: quote,
+    url: "https://example.org/bus",
+    lookup: "reference",
+    retrievedAt: "2026-12-30T12:00:00Z",
+    truncated: false,
+  });
+  const report = validationReport(review);
+  assert.deepEqual(
+    report.issues.map((i) => i.rule),
+    ["schedule_duration"],
+  );
+  assert.equal(report.totals[1]!.durationMinutes, 360);
+  assert.equal(report.totals[1]!.minDurationMinutes, 285);
+  assert.equal(report.totals[1]!.onsiteMinutes, 0);
+  review.brief.limits[0]!.maxMinutes = 360;
+  assert.deepEqual(checkGuide(review), []);
+  const guide = guideSchema.parse(assemble(review));
+  assert.deepEqual(guide.groups[1]!.selected, []);
+  assert.match(guide.groups[1]!.advice, /乘车去机场/);
+  assert.match(guide.activities[1]!.facts[0]!.claim, /返程.*站前广场乘车/);
+});
+
+test("last shuttle departs before the transfer completes, including when a linked substitute consumes the buffer", () => {
+  const review = trip();
+  review.brief.limits = [{ available: { start: "08:00", end: "23:00" } }];
+  const route = review.draft.routes![0]!;
+  const rail = route.legs[2]!;
+  const quote = "车站末班车 13:10 发车";
+  rail.basis = "source";
+  rail.fact = { sourceId: "rail", quote, claim: quote };
+  review.research.pages.push({
+    id: "rail",
+    text: quote,
+    url: "https://example.org/rail",
+    lookup: "reference",
+    retrievedAt: "2026-12-30T12:00:00Z",
+    truncated: false,
+  });
+  assert.match(checkGuide(review).join(), /departBy/);
+  rail.departBy = "13:10";
+  assert.deepEqual(checkGuide(review), []);
+  review.draft.arrangements[1]!.alternatives = ["c"];
+  const miss = () => validationReport(review).issues.find((i) => i.rule === "schedule_departure")!;
+  assert.equal(miss().facts.candidate, "c");
+  assert.equal(miss().facts.earliestDeparture, 820);
+  review.brief.limits[0]!.available!.start = "08:01";
+  assert.equal(miss().facts.earliestDeparture, 791);
+  assert.equal(miss().facts.deadline, 790);
+});
+
+test("onsite walking excludes only the approach and exit, and transfer walking is counted once", () => {
+  const review = trip();
+  review.brief.limits = [
+    { scope: "onsite", maxWalkingMinutes: 30 },
+    { scope: "full", maxWalkingMinutes: 48 },
+  ];
+  const approach = { ...travel("步行进村", 10), walkingMinutes: 10, before: "a" };
+  review.draft.routes![0]!.legs.unshift(approach);
+  review.draft.arrangements[0]!.transferMinutes = 10;
+  assert.deepEqual(checkGuide(review), []);
+  assert.equal(validationReport(review).totals[0]!.walkingMinutes, 48);
+  review.brief.limits[0]!.maxWalkingMinutes = 29;
+  assert.match(checkGuide(review).join(), /步行负担超限/);
+  review.draft.arrangements[0]!.walkingMinutes = 9;
+  assert.match(checkGuide(review).join(), /入段步行/);
+});
+
+test("a scoped area route still counts transfers between groups", () => {
+  const review = trip();
+  review.brief.mode = "area";
+  delete review.brief.dayCount;
+  review.brief.limits = [{ scope: "onsite", maxMinutes: 249 }];
+  const [first] = review.draft.groups;
+  first!.selected = ["a"];
+  first!.pool = ["a"];
+  review.draft.groups.push({ ...first!, id: "next", pool: ["b", "c"], selected: ["b"] });
+  review.draft.routes![0]!.groupId = "next";
+  delete review.draft.routes![0]!.reduced;
+  delete review.draft.routes![0]!.core;
+  review.draft.routes!.unshift({
+    groupId: "visit",
+    start: "入口",
+    end: "街市",
+    endAtLastStop: true,
+    legs: [],
+  });
+  const issues = validationReport(review).issues;
+  assert.equal(issues[0]!.rule, "schedule_route_duration");
+  assert.equal(issues[0]!.facts.durationMinutes, 250);
+  review.brief.limits[0]!.maxMinutes = 250;
+  assert.deepEqual(checkGuide(review), []);
+});
+
+test("an official last departure in a direct answer requires a transport source", () => {
+  const review = trip();
+  const quote = "车站末班车 17:30 发车";
+  const fact = { claim: quote, quote, sourceId: "rail" };
+  const option = { name: "车站", tradeoff: "换乘", condition: "留缓冲", facts: [fact] };
+  const draft = {
+    decision: "question" as const,
+    title: "末班",
+    conclusion: quote,
+    next: "留意临时调整",
+    options: [option],
+  };
+  const brief = { ...review.brief, request: "question" as const };
+  const page = {
+    id: "rail",
+    text: quote,
+    url: "https://example.org/rail",
+    lookup: "reference" as const,
+    retrievedAt: "2026-12-30T12:00:00Z",
+    truncated: false,
+  };
+  review.research.pages.push(page);
+  const check = () => validationReport({ brief, research: review.research, draft }).issues;
+  assert.deepEqual(check(), []);
+  review.research.pages[0]!.lookup = "experience";
+  assert.ok(check().some((i) => i.rule === "experience_rule"));
+  option.facts = [];
+  assert.equal(check()[0]!.rule, "time_statement");
+});
+
+test("cutting the first activity keeps the journey to the destination, and free text cannot invent timetable facts", () => {
+  const review = trip();
+  review.brief.limits = [];
+  const route = review.draft.routes![0]!;
+  route.core = ["b"];
+  route.reduced!.omit = ["a"];
+  route.legs.unshift({ ...travel("进村", 90), before: "a" });
+  review.draft.arrangements[0]!.transferMinutes = 90;
+  const report = validationReport(review);
+  assert.deepEqual(report.issues, []);
+  assert.equal(report.totals[0]!.durationMinutes, 640);
+  assert.equal(report.totals[0]!.reducedMinutes, 540);
+  review.draft.preparation.push({ label: "交通", body: "末班车 17:15 发车" });
+  assert.equal(validationReport(review).issues[0]!.rule, "route_timetable");
+});
+
+function lastBus(review: Review, leg: Route["legs"][number], time: string) {
+  const quote = "车站末班车 " + time + " 发车";
+  leg.basis = "source";
+  leg.departBy = time;
+  leg.fact = { sourceId: "bus", quote, claim: quote };
+  review.research.pages = [
+    {
+      id: "bus",
+      text: quote,
+      url: "https://example.org/bus",
+      lookup: "reference",
+      retrievedAt: "2026-12-30T12:00:00Z",
+      truncated: false,
+    },
+  ];
+}
+
+test("an area route carries the clock across groups and replays the next departure after an earlier swap", () => {
+  const review = trip();
+  review.brief.mode = "area";
+  delete review.brief.dayCount;
+  review.brief.limits = [{ available: { start: "08:00", end: "23:00" } }];
+  const first = review.draft.groups[0]!;
+  first.selected = ["a"];
+  first.pool = ["a", "c"];
+  review.draft.groups.push({ ...first, id: "next", pool: ["b"], selected: ["b"] });
+  const second = review.draft.routes![0]!;
+  second.groupId = "next";
+  delete second.reduced;
+  delete second.core;
+  review.draft.routes!.unshift({
+    groupId: "visit",
+    start: "入口",
+    end: "街市",
+    endAtLastStop: true,
+    legs: [],
+  });
+  const bus = second.legs[0]!;
+  lastBus(review, bus, "09:00");
+  const missed = () =>
+    validationReport(review).issues.filter((i) => i.rule === "schedule_departure");
+  assert.equal(missed()[0]!.facts.earliestDeparture, 580);
+  assert.deepEqual(missed()[0]!.objects, ["next", "b"]);
+  lastBus(review, bus, "09:40");
+  assert.deepEqual(checkGuide(review), []);
+  review.draft.arrangements[0]!.alternatives = ["c"];
+  assert.equal(missed().length, 1);
+  assert.equal(missed()[0]!.facts.candidate, "c");
+  assert.equal(missed()[0]!.facts.earliestDeparture, 660);
+  lastBus(review, bus, "11:00");
+  assert.deepEqual(checkGuide(review), []);
+  assert.deepEqual(
+    validationReport(review).totals.map((v) => v.durationMinutes),
+    [100, 450],
+  );
+});
+
+test("visible check, fallback and reduced-route text cannot bypass the source or operational departure deadline", () => {
+  for (const field of ["check", "fallback", "reduced"]) {
+    const review = trip();
+    review.brief.limits = [{ available: { start: "08:00", end: "23:00" } }];
+    const route = review.draft.routes![0]!;
+    const leg = route.legs[2]!;
+    const statement = "末班车 12:00 发车";
+    if (field === "check") leg.check = statement;
+    if (field === "fallback") leg.fallback = { action: statement, maxMinutes: 120 };
+    if (field === "reduced") route.reduced!.condition = statement;
+    assert.match(checkGuide(review).join(), /正式交通时刻/);
+    lastBus(review, leg, "16:00");
+    assert.match(checkGuide(review).join(), /正式交通时刻/);
+    lastBus(review, leg, "12:00");
+    const miss = validationReport(review).issues.find((i) => i.rule === "schedule_departure")!;
+    assert.equal(miss.facts.earliestDeparture, 790);
+    assert.equal(miss.facts.deadline, 720);
+    review.brief.limits[0]!.available!.start = "06:50";
+    assert.deepEqual(checkGuide(review), []);
+  }
+});

@@ -131,7 +131,7 @@ export function renderGuide(guide: Guide) {
         );
       for (const n of info.notes) lines.push("- **" + n.label + "**　" + n.body);
       // Keep each excerpt independently checkable, but cite adjacent facts together.
-      for (let i = 0; i < info.facts.length;) {
+      for (let i = 0; i < info.facts.length; ) {
         const { kind, sourceId } = info.facts[i]!;
         const claims: string[] = [];
         while (info.facts[i]?.kind === kind && info.facts[i]?.sourceId === sourceId) {
@@ -216,7 +216,15 @@ export async function deliver(
   let summary: string;
   let version: string;
   if ("decision" in draft) {
-    const lines = ["# " + draft.title, "", draft.conclusion, ""];
+    const conditional = draft.decision === "conditional";
+    const notice = "条件化建议 · 关键前提尚未确认，请先核实再出发。";
+    const lines = [
+      "# " + draft.title,
+      "",
+      ...(conditional ? ["> " + notice, ""] : []),
+      draft.conclusion,
+      "",
+    ];
     for (const gap of review.research.gaps) lines.push("待核对 · " + gap, "");
     const used = new Set<string>();
     for (const option of draft.options) {
@@ -233,6 +241,7 @@ export async function deliver(
     const content = lines.join("\n");
     files.push({ path: root + "guide.md", label: "旅行建议", content });
     summary =
+      (conditional ? notice : "") +
       draft.conclusion +
       " 已保存建议，未生成行程。" +
       (review.research.gaps.length ? "部分资料待确认。" : "");

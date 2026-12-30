@@ -1,10 +1,13 @@
-import { code, type CodeContext } from "@intloom/loom-sdk";
+import { code, formatStepPath, type CodeContext } from "@intloom/loom-sdk";
 import { z } from "@intloom/loom-sdk/zod";
-import type { Page, Research } from "./contract.ts";
+import type { EditorialReview, Page, Research } from "./contract.ts";
 import { collectPages, publicSource, researchBudget, safeText } from "./research.ts";
 
-type Context = { storage: Pick<CodeContext["storage"], "get" | "set"> };
+type Context = Pick<CodeContext, "stepPath"> & {
+  storage: Pick<CodeContext["storage"], "get" | "set">;
+};
 const key = "research-index";
+const explorationBudget = 4;
 const lookup = z.enum(["overview", "reference", "experience"]);
 const id = z.string().regex(/^s[1-9]\d?$/);
 const indexSchema = z.strictObject({
@@ -81,45 +84,77 @@ export function indexResearch(research: Research) {
   });
 }
 
+const regionCache = indexSchema.pick({ pages: true, checks: true }).extend({ region: z.string() });
 const recordSchema = z.strictObject({
-  overview: z.string().exactOptional(),
+  region: z.string().exactOptional(),
+  conditional: z.boolean(),
+  cache: z.array(regionCache),
   index: indexSchema,
-  reads: z.record(z.string(), z.array(id)),
+  reads: z.record(z.string(), z.strictObject({ executionId: z.string(), ids: z.array(id) })),
 });
+type RecordState = z.infer<typeof recordSchema>;
 
-async function record(context: Context): Promise<z.infer<typeof recordSchema>> {
+async function record(context: Context): Promise<RecordState> {
   const data = await context.storage.get(key);
   // Corrupt storage must not silently restore the budget or reuse a source ID.
   return data === undefined
-    ? { index: indexOf({ pages: [], gaps: [] }), reads: {} }
+    ? { index: indexOf({ pages: [], gaps: [] }), reads: {}, cache: [], conditional: false }
     : recordSchema.parse(data);
 }
 
-// Only the Workflow can change the active brief. A repeated visit to the same scope is a no-op.
-export async function evidenceIndex(context: Context, overview?: string) {
+// A receipt belongs to this exact workflow branch, loop iteration and draft.
+// The verifier runs in a sibling step. The name alone is not unique inside a repeat.
+function readKey(context: Context, stepName: string) {
+  return formatStepPath([
+    ...(context.stepPath?.slice(0, -1) ?? []),
+    { kind: "step", name: stepName },
+  ]);
+}
+
+function receipt(state: RecordState, context: CodeContext) {
+  if (!context.stepName) return;
+  const path = readKey(context, context.stepName);
+  const executionId = context.executionId ?? "";
+  if (state.reads[path]?.executionId !== executionId) state.reads[path] = { executionId, ids: [] };
+  return state.reads[path];
+}
+
+// The Workflow sets a stable public region, independently of the current search wording.
+// A return to a previously explored region can reuse its originals but never its read receipts.
+export async function evidenceIndex(
+  context: Context,
+  region?: string,
+  options?: { conditional: boolean },
+) {
   const state = await record(context);
-  if (overview !== undefined && overview !== state.overview) {
-    const { requests, sourceCount, unavailable } = state.index;
-    if (state.overview !== undefined) {
-      state.index = indexOf({
-        pages: [],
-        requests,
-        sourceCount,
-        unavailable,
-        gaps: unavailable ? ["检索不可用，新目的地的公开资料待确认"] : [],
-      });
-      state.reads = {};
-    }
-    state.overview = overview;
-    await context.storage.set(key, state);
+  const scope = region?.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
+  const changing = scope !== undefined && scope !== state.region;
+  if (changing) {
+    const { pages, checks, requests, sourceCount, unavailable } = state.index;
+    if (state.region !== undefined && pages.length)
+      state.cache.push({ region: state.region, pages, checks });
+    const cached = state.cache.find((entry) => entry.region === scope);
+    state.cache = state.cache.filter((entry) => entry.region !== scope);
+    state.index = indexOf({
+      pages: cached?.pages ?? [],
+      checks: cached?.checks ?? [],
+      requests,
+      sourceCount,
+      unavailable,
+      gaps: unavailable ? ["检索不可用，尚缺的公开资料待确认"] : [],
+    });
+    state.reads = {};
+    state.region = scope;
   }
+  if (options?.conditional) state.conditional = true;
+  if (changing || options?.conditional) await context.storage.set(key, state);
   return state.index;
 }
 
 export const researchTripTool = code({
   name: "researchTrip",
   description:
-    "按优先级检索公开旅行资料，可补查。摘要只供筛选，引用前用 readEvidence 读取原文。搜索和读取网页各计一次，remaining 是全程 20 次中的余量。提案阶段最多用 4 次。余量至少 5 次时批量检索预留 3 次给单条补查。余量不足 2 次或 unavailable 时停止检索。",
+    "按优先级检索公开旅行资料，可补查。摘要只供筛选，引用前用 readEvidence 读取原文。搜索和读取网页各计一次，remaining 是全程 20 次中的余量。所有探索轮合计最多 4 次，仅查影响取舍的事实，requests 达到 4 后等选定再深查。余量至少 5 次时批量检索预留 3 次给单条补查。余量不足 2 次或 unavailable 时停止检索。",
   inputSchema: z.strictObject({
     queries: z
       .array(
@@ -134,13 +169,28 @@ export const researchTripTool = code({
   outputSchema: indexSchema,
   async fn({ queries }, context) {
     const state = await record(context);
-    const exploring = context.stepName === "propose";
+    receipt(state, context);
+    if (state.conditional) {
+      await context.storage.set(key, state);
+      return {
+        ...state.index,
+        diagnostics: [...state.index.diagnostics, "条件化建议仅使用已有资料，不再检索。"],
+      };
+    }
+    const exploring = !["plan", "correctDraft", "repair"].includes(context.stepName ?? "");
     const ordered = new Map<string, z.infer<typeof lookup>>();
     for (const { query, lookup } of queries) if (!ordered.has(query)) ordered.set(query, lookup);
     const reserve = ordered.size > 1 && state.index.remaining >= 5 ? 3 : 0;
     const collected = await collectPages(ordered, context, state.index, {
       exploring,
-      limit: exploring ? 4 : researchBudget - reserve,
+      limit: exploring ? explorationBudget : researchBudget - reserve,
+      // Charge before dispatch, including failed requests and interrupted tool calls.
+      async beforeRequest(requests, sourceCount) {
+        state.index.requests = requests;
+        state.index.remaining = researchBudget - requests;
+        state.index.sourceCount = sourceCount;
+        await context.storage.set(key, state);
+      },
       project: summarize,
     });
     state.index = indexOf(collected);
@@ -157,7 +207,7 @@ const bodySchema = z.object({
   text: z.string().refine((s) => !!s.trim()),
 });
 
-async function originals(context: Context, state: z.infer<typeof recordSchema>, ids: string[]) {
+async function originals(context: Context, state: RecordState, ids: string[]) {
   const { index } = state;
   const pages: Page[] = [];
   const missing: string[] = [];
@@ -185,9 +235,8 @@ async function originals(context: Context, state: z.infer<typeof recordSchema>, 
       row.sourceIds = row.sourceIds.filter((id) => !stale.has(id));
       if (row.status === "read" && !row.sourceIds.length) row.status = "failed";
     }
-    for (const [step, receipt] of Object.entries(state.reads)) {
-      state.reads[step] = receipt.filter((id) => !stale.has(id));
-    }
+    for (const read of Object.values(state.reads))
+      read.ids = read.ids.filter((id) => !stale.has(id));
     index.diagnostics.push("部分已检索的原文无法读取，请补查。");
     await context.storage.set(key, state);
   }
@@ -202,9 +251,9 @@ export const readEvidence = code({
   async fn({ ids }, context) {
     const state = await record(context);
     const result = await originals(context, state, ids);
-    if (context.stepName && result.pages.length) {
-      const prior = state.reads[context.stepName] ?? [];
-      state.reads[context.stepName] = [...new Set([...prior, ...result.pages.map((p) => p.id)])];
+    const read = receipt(state, context);
+    if (read) {
+      read.ids = [...new Set([...read.ids, ...result.pages.map((p) => p.id)])];
       await context.storage.set(key, state);
     }
     return result;
@@ -212,11 +261,14 @@ export const readEvidence = code({
 });
 
 export async function readIds(context: Context, stepName: string) {
-  return (await record(context)).reads[stepName] ?? [];
+  return (await record(context)).reads[readKey(context, stepName)]?.ids ?? [];
 }
 
 // Code validates against the original text. Its reads never qualify as Agent reads.
-export async function loadResearch(context: Context): Promise<Research> {
+export async function loadResearch(
+  context: Context,
+  draft?: EditorialReview["draft"],
+): Promise<Research> {
   const state = await record(context);
   const { index } = state;
   const { pages, missing } = await originals(
@@ -227,11 +279,23 @@ export async function loadResearch(context: Context): Promise<Research> {
   const { remaining, ...research } = index;
   const gaps = [...research.gaps];
   if (missing.length) gaps.push("部分已检索的原文无法读取，相关条件待核实。");
-  if (!pages.length && !gaps.length)
+  // A calculation or comparison based entirely on the supplied information can
+  // stand on its own. Keep every actual search gap, including blocked queries.
+  const selfContained =
+    draft &&
+    "decision" in draft &&
+    (draft.decision === "question" || draft.decision === "comparison") &&
+    draft.options.every((o) => !o.facts.length) &&
+    !state.conditional &&
+    !research.requests &&
+    !research.unavailable &&
+    !research.checks.length &&
+    !research.diagnostics.length;
+  if (!pages.length && !gaps.length && !selfContained)
     gaps.push(
       research.checks.length
         ? "没有可核对的公开原文，相关条件待核实。"
-        : "未进行网页检索，公开规则和条件待核实。",
+        : "未进行网页检索。若行程依赖已知条件以外的开放或交通信息，请在出发前核实。",
     );
   return { ...research, pages, gaps };
 }

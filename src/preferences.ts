@@ -222,6 +222,7 @@ export async function planPreferences(
   words: string[],
   ctx: Context,
   original?: Plan,
+  preview = false,
 ): Promise<Plan> {
   const off = { revision: "", topics: [], tips: [] };
   const intent = interpretWords(words);
@@ -238,7 +239,7 @@ export async function planPreferences(
     const { direct, changes, blocked } = intent;
     if (data.records.some(({ key }) => changes.get(key) === "forget")) {
       data.records = data.records.filter(({ key }) => changes.get(key) !== "forget");
-      await write(ctx, data);
+      if (!preview) await write(ctx, data);
     }
     const request = direct.replace(
       /听不懂|不懂方言|不熟悉|(?:不用|不要|无需|不必|别)再?追问/gu,

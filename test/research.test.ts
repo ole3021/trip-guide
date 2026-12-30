@@ -3,6 +3,19 @@ import test from "node:test";
 import { clean, publicSource, readRequest, researchTrip, safeText } from "../src/research.ts";
 import { suzhou } from "../src/suzhou.ts";
 
+test("counted lodging options remain public while home disclosures stay private", () => {
+  assert.equal(safeText("比较两家住宿的停车和行李方案。"), true);
+  for (const text of [
+    "家住宿迁",
+    "我家住附近",
+    "张三家住宿迁",
+    "这家住址",
+    "两家住宿的订单号 ABC123",
+  ]) {
+    assert.equal(safeText(text), false, text);
+  }
+});
+
 test("notes alone, combined request and privacy filtering", async () => {
   const fs = {
     async read() {
@@ -43,7 +56,11 @@ test("booking notes keep the visit but withhold labeled identifiers from prompts
     const line = "Museum 2027-05-12 14:30 " + label;
     const result = await readRequest(
       { prompt: line, files: ["/notes.md"] },
-      { async read() { return label + ", Museum 2027-05-12 14:30"; } },
+      {
+        async read() {
+          return label + ", Museum 2027-05-12 14:30";
+        },
+      },
     );
     for (const text of [result.prompt, ...result.notes]) {
       assert.doesNotMatch(text, /AA-789/, label);

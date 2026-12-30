@@ -15,8 +15,8 @@ function privateClause(part: string) {
 }
 
 export function clean(s: string) {
-  const cleaned = s
-    .replace(/https?:\/\/[^\s，。；）)]+/giu, "[链接已隐藏]")
+  const withoutLinks = s.replace(/https?:\/\/[^\s，。；）)]+/giu, "[链接已隐藏]");
+  const cleaned = withoutLinks
     .replace(credentialValue, "[已隐藏私人信息]")
     .replace(/[（(][^()（）\n]*[)）]/gu, (part) =>
       privateClause(part) ? "（[已隐藏私人信息]）" : part,
@@ -26,10 +26,13 @@ export function clean(s: string) {
     .map((part) => (privateClause(part) ? "[已隐藏私人信息]" : part))
     .join("")
     .trim();
-  // Redacting the first sentence must not remove a per-trip opt-out.
-  return /^\s*\/private\b/iu.test(s) && !/^\/private\b/iu.test(cleaned)
-    ? "/private " + cleaned
-    : cleaned;
+  // Controls in a redacted clause still apply. Ignore URL paths.
+  const original = withoutLinks.normalize("NFKC");
+  const controls = ["/private", "/stop"].filter((command) => {
+    const pattern = new RegExp(command + "\\b", "iu");
+    return pattern.test(original) && !pattern.test(cleaned);
+  });
+  return [...controls, cleaned].join(" ");
 }
 
 export const isGazetteer = (path: string) => /\.places\.json$/i.test(path);
@@ -105,11 +108,13 @@ export async function collectPages<T extends Omit<Page, "text">>(
     exploring,
     restart,
     project,
+    beforeRequest,
   }: {
     limit: number;
     exploring: boolean;
     restart?: boolean;
     project: (page: Page, topic: string) => T;
+    beforeRequest?: (requests: number, sourceCount: number) => Promise<void>;
   },
 ): Promise<Collection<T>> {
   let requests = previous?.requests ?? 0;
@@ -158,6 +163,7 @@ export async function collectPages<T extends Omit<Page, "text">>(
     if (scheduled >= capacity) continue;
     scheduled++;
     requests++;
+    await beforeRequest?.(requests, sequence);
     const hits = await context.web.search({ query, limit: 5 });
     if (hits.status !== "ok") {
       check.status = "failed";
@@ -211,6 +217,7 @@ export async function collectPages<T extends Omit<Page, "text">>(
       const url = (pass ? distinct : undefined) ?? choices[0];
       if (!url || seen.size >= maxPages || requests >= limit) continue;
       requests++;
+      await beforeRequest?.(requests, sequence);
       seen.add(url);
       const page = await context.web.read({ url, maxChars: 5500 });
       if (page.status !== "ok") {
