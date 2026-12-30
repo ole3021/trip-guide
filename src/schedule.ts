@@ -1,5 +1,5 @@
 import { finding, type Facts, type Finding } from "./findings.ts";
-import type { Brief, Guide } from "./contract.ts";
+import type { Brief, Guide, Route } from "./contract.ts";
 
 type Arrangement = Guide["arrangements"][number];
 type Window = NonNullable<Arrangement["session"]>;
@@ -11,9 +11,19 @@ export type RouteTotals = {
   durationMinutes: number;
   walkingMinutes: number;
   transferMinutes: number;
+  minDurationMinutes?: number;
+  onsiteMinutes?: number;
+  reducedMinutes?: number;
 };
 
 export const minutes = (s: string) => Number(s.slice(0, 2)) * 60 + Number(s.slice(3));
+
+// Shared with the private timeline calculation. Keep this primitive in the
+// browser-safe reader's existing dependency graph.
+export function advanceSegment(arrival: number, duration: number, earliestStart = 0) {
+  const start = Math.max(arrival, earliestStart);
+  return { start, finish: start + duration, waitMinutes: start - arrival };
+}
 
 export function itinerary(
   guide: Omit<Guide, "version">,
@@ -21,23 +31,41 @@ export function itinerary(
   admission: Map<string, Admission>,
   arrangements: Map<string, Arrangement>,
   totals?: RouteTotals[],
+  routes?: Route[],
 ) {
   const areas = new Map(guide.places.map((place) => [place.id, place.area]));
   const areaFor = new Map(guide.activities.map((a) => [a.id, a.placeId && areas.get(a.placeId)]));
   let visited = new Set<string>();
   let lastArea = "";
-  const common = constraints.find((l) => !l.date && !l.day);
-  const overall = guide.mode === "area" ? common : undefined;
+  const common = constraints.filter((l) => !l.date && !l.day);
+  const wholeRoute = guide.mode === "area" ? common : [];
   let elapsed = 0;
+  let onsiteElapsed = 0;
   let totalWalking = 0;
+  let onsiteWalking = 0;
 
   const issues: Finding[] = [];
+  // Adjacent area groups are parts of one day. Carry both ends of the timing
+  // calculation so fixed windows can force waiting across a group boundary.
+  type Progress = {
+    end: number;
+    active: number;
+    latestDeparture: number;
+    elapsed: number;
+    area: string;
+    seen: Set<string>;
+  };
+  let progress: Progress | undefined;
+  let minimum: Progress | undefined;
   type Substitution = {
     groupId: string;
     replace: string;
     candidate: string;
     durationDelta: number;
+    onsiteDelta: number;
     walkingDelta: number;
+    onsiteWalkingDelta: number;
+    progress: Progress;
   };
   const substitutions: Substitution[] = [];
 
@@ -47,15 +75,37 @@ export function itinerary(
       issues.push(finding("schedule_" + rule, reason, [group.id, ...objects], facts));
     }
     const free = group.unordered;
-    const specific = constraints.find((l) => (group.date ? l.date === group.date : l.day === day));
-    const limits = [common, specific].filter((l) => l !== undefined);
+    const route = routes?.find((r) => r.groupId === group.id);
+    const legs = route?.legs ?? [];
+    const segments = new Map<string | undefined, Route["legs"]>();
+    for (const leg of legs) {
+      const list = segments.get(leg.before) ?? [];
+      list.push(leg);
+      segments.set(leg.before, list);
+    }
+    const tail = segments.get(undefined) ?? [];
+    // In area mode only the outer edges of the entire route are off site.
+    const first = guide.mode !== "area" || i === 0;
+    const last = guide.mode !== "area" || i === guide.groups.length - 1;
+    const approachWalk = (id: string) =>
+      first ? (segments.get(id) ?? []).reduce((sum, l) => sum + (l.walkingMinutes ?? 0), 0) : 0;
+    const exitWalking = tail.reduce((sum, l) => sum + (l.walkingMinutes ?? 0), 0);
+    const specific = constraints.filter((l) =>
+      group.date ? l.date === group.date : l.day === day,
+    );
+    const limits = [...common, ...specific];
+    const full = limits.filter((l) => l.scope !== "onsite");
+    const fullStart = Math.max(0, ...full.map((l) => minutes(l.available?.start ?? "00:00")));
+    const fullEnd = Math.min(
+      1440,
+      ...full.map((l) => (l.available ? minutes(l.available.end) : 1440)),
+    );
     const from = Math.max(0, ...limits.map((l) => minutes(l.available?.start ?? "00:00")));
     const until = Math.min(
       1440,
       ...limits.map((l) => (l.available ? minutes(l.available.end) : 1440)),
     );
     const maxMinutes = Math.min(...limits.map((l) => l.maxMinutes ?? Infinity));
-    const maxWalkingMinutes = Math.min(...limits.map((l) => l.maxWalkingMinutes ?? Infinity));
     if (from >= until)
       reject("empty_window", group.id + " 每日可用时段没有交集", [], { from, until });
 
@@ -103,17 +153,31 @@ export function itinerary(
           close,
           durationMinutes: a.durationMinutes,
         });
-      if (a.walkingMinutes > maxWalkingMinutes)
-        reject("visit_walking", id + " 单项步行负担超限", [id], {
-          walkingMinutes: a.walkingMinutes,
-          maxWalkingMinutes,
-        });
+      for (const limit of limits) {
+        if (limit.maxWalkingMinutes === undefined) continue;
+        const walkingMinutes =
+          a.walkingMinutes -
+          (limit.scope === "onsite" && group.selected[0] === id ? approachWalk(id) : 0);
+        if (walkingMinutes > limit.maxWalkingMinutes)
+          reject("visit_walking", id + " 单项步行负担超限", [id], {
+            walkingMinutes,
+            maxWalkingMinutes: limit.maxWalkingMinutes,
+          });
+      }
     }
 
     // Try one actual substitution at a time. Keep later suggestions fixed and schedule
     // flexible visits as early as possible. Only the original route affects later days.
-    function simulate(replace?: string, candidate?: Arrangement) {
+    function simulate(
+      replace?: string,
+      candidate?: Arrangement,
+      variant?: "minimum" | "reduced",
+      prior = progress,
+    ) {
       function conflict(rule: string, reason: string, objects: string[], facts: Facts = {}) {
+        if (variant === "minimum") return; // Only the conservative timeline determines acceptance.
+        if (variant === "reduced")
+          return reject(rule, "精简路线：" + reason, objects, { ...facts, reduced: true });
         if (replace && candidate) {
           reject(
             rule,
@@ -128,20 +192,67 @@ export function itinerary(
           );
         } else reject(rule, reason, objects, facts);
       }
-      const seen = new Set(visited);
-      let area = lastArea;
+      const seen = new Set(prior?.seen ?? visited);
+      let area = prior?.area ?? lastArea;
       let walking = 0;
-      let end = from;
-      let active = 0;
-      let latestDeparture = until;
+      let end = prior?.end ?? fullStart;
+      let active = prior?.active ?? 0;
+      let latestDeparture = prior?.latestDeparture ?? until;
       let previous = "";
       let transfers = 0;
+      let approach = 0;
+      let approachWait = 0;
+      let approachWalking = 0;
+      function travel(parts: Route["legs"]) {
+        // Consecutive legs share a clock. The same earliest-start gate applies
+        // to the primary, minimum, reduced and substitution simulations.
+        let cursor = end;
+        let duration = 0;
+        for (const leg of parts) {
+          const length = variant === "minimum" ? leg.minMinutes : leg.maxMinutes;
+          const next = advanceSegment(cursor, length, leg.notBefore ? minutes(leg.notBefore) : 0);
+          if (leg.departBy) {
+            const deadline = minutes(leg.departBy);
+            latestDeparture = Math.min(latestDeparture, deadline - active - duration);
+            if (next.start > deadline)
+              conflict("departure", "赶不上末班或最晚出发时刻", leg.before ? [leg.before] : [], {
+                earliestDeparture: next.start,
+                deadline,
+              });
+          }
+          cursor = next.finish;
+          duration += length;
+        }
+        return { duration, wait: cursor - end - duration };
+      }
       for (const id of group.selected) {
         const original = arrangements.get(id);
         if (!original) continue;
         const replacement = id === replace ? candidate : undefined;
         const a = replacement ?? original;
         if (free && !original.retained && !replacement) continue;
+        const parts = segments.get(id) ?? [];
+        const planned = travel(parts);
+        const inbound =
+          variant === "minimum"
+            ? planned.duration
+            : parts.some((leg) => leg.notBefore)
+              ? Math.max(a.transferMinutes, planned.duration)
+              : a.transferMinutes;
+        if (id === group.selected[0] && first) {
+          approach = inbound;
+          approachWait = planned.wait;
+          approachWalking = replacement ? 0 : approachWalk(id);
+        }
+        // Removing a visit must not silently remove the train to the destination,
+        // a meal, or a connection. Retain the original transit budget throughout.
+        if (variant === "reduced" && route?.reduced?.omit.includes(id)) {
+          active += inbound;
+          end += inbound + planned.wait;
+          transfers += inbound;
+          walking += parts.reduce((sum, leg) => sum + (leg.walkingMinutes ?? 0), 0);
+          continue;
+        }
         const here = areaFor.get(a.activityId);
         if (!free && here) {
           if (area && area !== here) {
@@ -157,7 +268,7 @@ export function itinerary(
         }
         // An optional checklist item need not share the day with any other option.
         const independent = free && replacement && !original.retained;
-        const arrival = independent ? from : end + a.transferMinutes;
+        const arrival = independent ? from : end + inbound + planned.wait;
         const { slot, earliest, deadline, close } = bounds(a);
         const target = bounds(original);
         const floor = Math.max(
@@ -195,70 +306,150 @@ export function itinerary(
         // A flexible first visit can start later. Every deadline bounds departure
         // by the travel and visit time that must precede it.
         const latestStart = slot ? start : Math.min(deadline, ceiling - a.durationMinutes);
-        active += a.transferMinutes;
+        active += inbound;
         latestDeparture = Math.min(latestDeparture, latestStart - active);
         active += finish - start;
         end = finish;
         walking += a.walkingMinutes;
         previous = a.id;
-        transfers += a.transferMinutes;
+        transfers += inbound;
       }
-      const duration = Math.max(active, end - latestDeparture);
-      if (duration > maxMinutes)
-        conflict("duration", group.id + " 含转场的总时长超过可用时间", [], {
-          durationMinutes: duration,
-          transferMinutes: transfers,
-          maxMinutes,
+      // Inbound legs are already reserved in transferMinutes. Add only the tail,
+      // and preserve idle gaps between appointments when computing the lower bound.
+      const { duration: exit, wait: exitWait } = travel(tail);
+      const finish = end + exit + exitWait;
+      const cumulative = Math.max(active + exit, finish - latestDeparture);
+      const duration = cumulative - (prior?.elapsed ?? 0);
+      // A flexible origin may absorb some waiting. Only the part actually
+      // counted before entry or after the last visit falls outside on-site time.
+      const departed = finish - cumulative;
+      const approachDelay = Math.max(0, approachWait - Math.max(0, departed - fullStart));
+      const exitDelay = Math.min(exitWait, cumulative - active - exit);
+      const onsite = duration - approach - approachDelay - (last ? exit + exitDelay : 0);
+      const localWalking = walking - approachWalking + (last ? 0 : exitWalking);
+      if (exit && finish > fullEnd)
+        conflict("return_window", group.id + " 离场或返程超过可用时段", [], {
+          finish,
+          latestFinish: fullEnd,
+          exitMinutes: exit,
         });
-      if (walking > maxWalkingMinutes)
-        conflict("walking", group.id + " 步行负担超限", [], {
-          walkingMinutes: walking,
-          maxWalkingMinutes,
-        });
-      return { duration, walking, transfers, seen, area };
+      for (const limit of limits) {
+        const local = limit.scope === "onsite";
+        const durationMinutes = local ? onsite : duration;
+        const walkingMinutes = local ? localWalking : walking + exitWalking;
+        if (limit.maxMinutes !== undefined && durationMinutes > limit.maxMinutes)
+          conflict(
+            "duration",
+            group.id + (local ? " 现场时长" : " 含转场的总时长") + "超过可用时间",
+            [],
+            {
+              durationMinutes,
+              transferMinutes: transfers + exit - (local ? approach + (last ? exit : 0) : 0),
+              maxMinutes: limit.maxMinutes,
+            },
+          );
+        if (limit.maxWalkingMinutes !== undefined && walkingMinutes > limit.maxWalkingMinutes)
+          conflict("walking", group.id + " 步行负担超限", [], {
+            walkingMinutes,
+            maxWalkingMinutes: limit.maxWalkingMinutes,
+          });
+      }
+      return {
+        duration,
+        onsite,
+        localWalking,
+        walking: walking + exitWalking,
+        transfers: transfers + exit,
+        seen,
+        area,
+        progress: {
+          end: finish,
+          active: active + exit,
+          latestDeparture,
+          elapsed: cumulative,
+          seen,
+          area,
+        },
+      };
     }
 
     const primary = simulate();
+    const reduced = route?.reduced && simulate(undefined, undefined, "reduced");
+    // Replay each earlier substitution against the unchanged rest of the route.
+    // A longer first visit can miss the last shuttle even with no overall limit.
+    if (!free) {
+      for (const swap of substitutions) {
+        const next = simulate(
+          swap.replace,
+          arrangements.get(swap.candidate),
+          undefined,
+          swap.progress,
+        );
+        swap.durationDelta += next.duration - primary.duration;
+        swap.onsiteDelta += next.onsite - primary.onsite;
+        swap.progress = next.progress;
+      }
+    }
     for (const id of group.selected) {
       for (const other of arrangements.get(id)?.alternatives ?? []) {
         const choice = arrangements.get(other);
         if (!choice) continue;
         const replacement = simulate(id, choice);
-        if (overall && !free)
+        if (guide.mode === "area" && !free)
           substitutions.push({
             groupId: group.id,
             replace: id,
             candidate: other,
             durationDelta: replacement.duration - primary.duration,
+            onsiteDelta: replacement.onsite - primary.onsite,
             walkingDelta: replacement.walking - primary.walking,
+            onsiteWalkingDelta: replacement.localWalking - primary.localWalking,
+            progress: replacement.progress,
           });
       }
     }
     if (!free) {
+      const lower = route && simulate(undefined, undefined, "minimum", minimum);
       totals?.push({
         groupId: group.id,
         durationMinutes: primary.duration,
         walkingMinutes: primary.walking,
         transferMinutes: primary.transfers,
+        ...(lower && {
+          minDurationMinutes: lower.duration,
+          onsiteMinutes: primary.onsite,
+          ...(reduced && { reducedMinutes: reduced.duration }),
+        }),
       });
       elapsed += primary.duration;
+      onsiteElapsed += primary.onsite;
       totalWalking += primary.walking;
+      onsiteWalking += primary.localWalking;
       visited = primary.seen;
       lastArea = primary.area;
+      if (guide.mode === "area") {
+        progress = primary.progress;
+        minimum = lower?.progress;
+      }
     }
   }
 
   // A private limit on an area route covers every ordered group. Check each
   // substitution against the complete itinerary, including groups after it.
-  if (overall) {
+  for (const overall of wholeRoute) {
     const available = overall.available
       ? minutes(overall.available.end) - minutes(overall.available.start)
       : 1440;
     const maxMinutes = Math.min(available, overall.maxMinutes ?? Infinity);
     const maxWalkingMinutes = overall.maxWalkingMinutes ?? Infinity;
     for (const swap of [undefined, ...substitutions]) {
-      const durationMinutes = elapsed + (swap?.durationDelta ?? 0);
-      const walkingMinutes = totalWalking + (swap?.walkingDelta ?? 0);
+      const local = overall.scope === "onsite";
+      const durationMinutes = local
+        ? onsiteElapsed + (swap?.onsiteDelta ?? 0)
+        : elapsed + (swap?.durationDelta ?? 0);
+      const walkingMinutes = local
+        ? onsiteWalking + (swap?.onsiteWalkingDelta ?? 0)
+        : totalWalking + (swap?.walkingDelta ?? 0);
       const objects = swap ? [swap.groupId, swap.replace, swap.candidate] : ["guide"];
       const prefix = swap
         ? swap.replace + " 与备选 " + swap.candidate + " 时段不兼容或路线不可行。"

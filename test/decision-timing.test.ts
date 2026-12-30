@@ -1,0 +1,484 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { auditInput, auditIssues, type Audit } from "../src/audit.ts";
+import { decisionSchema, type EditorialReview, type Decision } from "../src/contract.ts";
+import { evaluateTiming } from "../src/decision-timing.ts";
+import { validationReport } from "../src/validation.ts";
+import { documentFindings } from "../src/validate.ts";
+import { suzhou } from "../src/suzhou.ts";
+
+type Review = EditorialReview & { draft: Decision };
+function fixture(): Review {
+  return {
+    words: [
+      "码头可用时间08:10至10:00。08:30首班船，乘船35分钟。制作课09:00准时开始，用时30分钟，原路回码头也要35分钟。",
+    ],
+    research: { pages: [], gaps: [] },
+    brief: {
+      request: "question",
+      purpose: "核算课程",
+      flexible: "无",
+      mode: "day",
+      dayCount: 1,
+      dates: [],
+      fixed: [],
+      limits: [{ available: { start: "08:10", end: "10:00" } }],
+      overview: "船班",
+      focus: ["课程", "交通"],
+    },
+    draft: decisionSchema.parse({
+      decision: "infeasible",
+      title: "当天上不了课",
+      conclusion: "首班也赶不上。",
+      options: [
+        {
+          name: "制作课",
+          condition: "课堂不能迟到",
+          tradeoff: "即使延后开课，回程也会超时。",
+          facts: [],
+          timing: {
+            day: 1,
+            from: "西码头",
+            to: "西码头",
+            steps: [
+              {
+                label: "首班渡船",
+                basis: "given",
+                notBefore: "08:30",
+                minMinutes: 35,
+                maxMinutes: 35,
+              },
+              {
+                label: "手工课",
+                basis: "given",
+                notBefore: "09:00",
+                startBy: "09:00",
+                minMinutes: 30,
+                maxMinutes: 30,
+              },
+              { label: "乘船回程", basis: "given", minMinutes: 35, maxMinutes: 35 },
+            ],
+          },
+        },
+      ],
+      next: "重新选择出行日。",
+    }),
+  };
+}
+const time = (r: Review) => r.draft.options[0]!.timing!;
+const rules = (r: Review) => documentFindings(r).map((f) => f.rule);
+function conditional(): Review {
+  const r = fixture();
+  r.brief.request = "guide";
+  r.brief.openChecks = [{ day: 1, condition: "候船时间" }];
+  r.draft.decision = "conditional";
+  time(r).gate = {
+    check: "向渡运方查实际开航和停航条件",
+    fallback: "错过集合则改期，放弃当天制作课",
+  };
+  return r;
+}
+
+test("the reader and reviewer see the same missed connection and counterfactual return", () => {
+  const r = fixture();
+  const result = evaluateTiming(r.brief, time(r));
+  assert.deepEqual(validationReport(r), {
+    ok: true,
+    issues: [],
+    totals: [],
+    timelines: [{ option: 1, day: 1, lower: 120, upper: 120, status: "impossible", shortfall: 5 }],
+  });
+  const { reader } = JSON.parse(
+    auditInput({ prompt: r.words![0]!, notes: [], today: "2027-02-01" }, r),
+  );
+  assert.deepEqual(reader.options[0].calculation, result.lines);
+  assert.equal(reader.options[0].timing, undefined);
+  const rendered = result.lines.join("\n");
+  for (const part of [
+    "另等 20 分钟",
+    "09:05",
+    "手工课至少超出 5 分钟",
+    "不能照此执行",
+    "10:10",
+    "10:00",
+  ])
+    assert.ok(rendered.includes(part), part);
+  assert.doesNotMatch(rendered, /倒推最晚起步/);
+});
+
+test("estimates, unknown bounds, invented clocks and empty proofs cannot establish impossibility", () => {
+  for (const basis of ["unknown", "estimate"] as const) {
+    const r = fixture();
+    const last = time(r).steps.at(-1)!;
+    last.basis = basis;
+    if (basis === "unknown") last.maxMinutes = null;
+    // A duration beyond the decisive conflict cannot change the missed class.
+    const first = time(r).steps[0]!;
+    first.basis = basis;
+    delete first.notBefore;
+    if (basis === "unknown") first.maxMinutes = null;
+    assert.ok(rules(r).includes("timing_proof"));
+  }
+  const r = fixture();
+  const t = time(r);
+  t.start = "07:45";
+  t.steps[0]!.notBefore = "08:50";
+  t.steps[1]!.maxMinutes = 29;
+  t.steps[2]!.maxMinutes = 98;
+  assert.equal(new Set(rules(r)).has("decision_timing"), true);
+  assert.equal(validationReport(r).ok, false);
+  delete r.draft.options[0]!.timing;
+  assert.ok(rules(r).includes("timing_proof"));
+});
+
+test("ordered conditional advice cannot bypass arithmetic via a new option, missing gate or a conflicting narrative", () => {
+  const r = conditional();
+  assert.deepEqual(rules(r), []);
+  const o = r.draft.options[0]!;
+  r.brief.dayCount = 2;
+  assert.deepEqual(rules(r), ["timing_days"]);
+  r.draft.options.push({ ...structuredClone(o), name: "次日" });
+  assert.ok(rules(r).includes("decision_timing"));
+  r.draft.options.pop();
+  r.brief.dayCount = 1;
+  o.tradeoff = "全程只要35分钟。";
+  assert.ok(rules(r).includes("timing_prose"));
+  o.tradeoff = "用 1/60 秒试拍，观察画面边缘。";
+  assert.deepEqual(rules(r), []);
+  delete time(r).gate;
+  assert.ok(rules(r).includes("decision_timing"));
+  delete o.timing;
+  assert.ok(rules(r).includes("decision_timing"));
+  r.brief.conditional = ["选择未定"];
+  assert.deepEqual(rules(r), []);
+});
+
+test("relative trials propagate an unknown upper bound and preserve the user's total cap", () => {
+  const r = conditional();
+  r.brief.limits = [{ maxMinutes: 80 }];
+  const t = time(r);
+  t.steps = [
+    { label: "出发", basis: "estimate", minMinutes: 10, maxMinutes: 15 },
+    { label: "候车", basis: "unknown", minMinutes: 0, maxMinutes: null },
+    { label: "转车", basis: "estimate", minMinutes: 50, maxMinutes: 60 },
+  ];
+  assert.deepEqual(rules(r), []);
+  const result = evaluateTiming(r.brief, t);
+  assert.deepEqual(result.metrics, {
+    day: 1,
+    lower: 60,
+    upper: null,
+    status: "conditional",
+    shortfall: null,
+  });
+  assert.doesNotMatch(result.lines.join(""), /00:00/);
+  assert.match(result.lines.join(""), /上限待核/);
+  t.steps[2]!.minMinutes = 71;
+  t.steps[2]!.maxMinutes = 90;
+  const failed = evaluateTiming(r.brief, t);
+  assert.equal(failed.metrics.shortfall, 1);
+  assert.equal(failed.proof, false);
+});
+
+test("fixed entry, travel time and onsite time retain distinct scopes", () => {
+  const r = conditional();
+  const t = time(r);
+  r.brief.fixed = [
+    {
+      id: "workshop",
+      name: "制作课",
+      evidence: "制作课09:00准时开始",
+      day: 1,
+      entryTime: "09:00",
+      reserved: false,
+    },
+  ];
+  r.brief.limits.push({ scope: "onsite", maxMinutes: 30 });
+  t.steps[0]!.notBefore = "08:10";
+  t.steps[1] = {
+    label: "制作课",
+    fixedId: "workshop",
+    onsite: true,
+    basis: "given",
+    minMinutes: 30,
+    maxMinutes: 30,
+  };
+  assert.deepEqual(rules(r), []);
+  const result = evaluateTiming(r.brief, t);
+  assert.match(result.lines.join(""), /现场用时 30 分钟/);
+  assert.match(result.lines.join(""), /另等 15 分钟/);
+  assert.equal(result.metrics.shortfall, 5);
+  delete t.steps[1]!.onsite;
+  assert.ok(rules(r).includes("decision_timing"));
+  t.steps[0]!.onsite = t.steps[2]!.onsite = true;
+  assert.ok(rules(r).includes("decision_timing"));
+  delete t.steps[1]!.fixedId;
+  assert.ok(rules(r).includes("timing_fixed"));
+});
+
+test("timing fields cannot launder unofficial schedules, prices, private details or stale service information", () => {
+  const r = conditional();
+  const t = time(r);
+  t.steps[0]!.basis = "source";
+  assert.ok(rules(r).includes("decision_timing"));
+  const text = "08:30首班船，乘船35分钟。";
+  r.draft.options[0]!.facts = [{ claim: text, quote: text, sourceId: "port" }];
+  r.research.pages.push({
+    id: "port",
+    text,
+    truncated: false,
+    url: "https://example.org/boat",
+    retrievedAt: "2027-01-01T00:00:00Z",
+    lookup: "experience",
+  });
+  assert.ok(rules(r).includes("decision_timing"));
+  delete r.research.pages[0]!.lookup;
+  assert.deepEqual(rules(r), []);
+  t.gate!.fallback = "联系人姓名见纸条";
+  t.to = "每人40元";
+  assert.ok(rules(r).includes("public_text"));
+  assert.ok(rules(r).includes("price_statement"));
+});
+
+test("an unresolved constraint must point to an actual condition, never a private exclusion or an unsupported success", () => {
+  const r = conditional();
+  const need = {
+    id: "service",
+    task: "constraint" as const,
+    decision: "constraint" as const,
+    expectation: "准时上课",
+    actor: "本人",
+    origin: "prompt",
+    quote: "制作课",
+  };
+  r.brief.needs = [need];
+  const result: Audit = {
+    issues: [],
+    checks: [
+      {
+        id: "service",
+        outcome: "gap",
+        evidence: [{ target: "option-1", quote: "向渡运方查实际开航" }],
+      },
+    ],
+  };
+  assert.deepEqual(auditIssues(r, result), []);
+  result.checks[0]!.evidence[0]!.quote = "首班渡船";
+  assert.match(auditIssues(r, result).join(""), /待核/);
+  result.checks[0]!.evidence[0]!.quote = "实际开航";
+  r.brief.needs[0]!.task = "excluded";
+  assert.match(auditIssues(r, result).join(""), /尚未/);
+  r.brief.needs[0]!.task = "constraint";
+  r.draft.decision = "question";
+  assert.match(auditIssues(r, result).join(""), /尚未/);
+});
+
+test("only an applicable source used in the selected group can discharge an open public check", () => {
+  const r = structuredClone(suzhou);
+  r.brief.openChecks = [{ day: 2, condition: "能否参观" }];
+  const open = () => documentFindings(r).some((f) => f.rule === "open_check");
+  assert.equal(open(), true);
+  r.draft.routes = [{ groupId: "saturday", start: "站", end: "站", legs: [], resolves: ["tower"] }];
+  assert.equal(open(), true);
+  r.draft.routes[0]!.resolves = ["museum"];
+  assert.equal(open(), false);
+  r.brief.openChecks[0]!.day = 1;
+  assert.equal(open(), true);
+  r.brief.openChecks[0]!.day = 2;
+  r.research.pages.find((p) => p.id === "museum")!.lookup = "experience";
+  assert.equal(open(), true);
+});
+
+test("a slow option cannot prove all alternatives impossible", () => {
+  const r = fixture();
+  r.words = ["可用90分钟。北线往返40分钟，南线往返70分钟。两条路线都停留35分钟。"];
+  r.brief.limits = [{ maxMinutes: 90 }];
+  r.draft.options = [40, 70].map((n) => ({
+    name: n === 40 ? "北线" : "南线",
+    tradeoff: "沿河散步",
+    condition: "按照题设",
+    facts: [],
+    timing: {
+      day: 1,
+      from: "客栈",
+      to: "客栈",
+      steps: [
+        { label: "往返", basis: "given", minMinutes: n, maxMinutes: n },
+        { label: "停留", basis: "given", minMinutes: 35, maxMinutes: 35 },
+      ],
+    },
+  }));
+  assert.deepEqual(rules(r), ["timing_proof"]);
+  assert.deepEqual(
+    validationReport(r).timelines!.map((t) => t.status),
+    ["estimated", "impossible"],
+  );
+  r.draft.decision = "comparison";
+  r.brief.request = "comparison";
+  assert.deepEqual(rules(r), []);
+});
+
+test("a stated time of day cannot supply a duration but a shared range unit covers both ends", () => {
+  const r = fixture();
+  r.draft.decision = "question";
+  r.brief.limits = [];
+  r.words = ["9点30分集合，往返20–40分钟。"];
+  time(r).steps = [{ label: "往返", basis: "given", minMinutes: 20, maxMinutes: 40 }];
+  assert.deepEqual(rules(r), []);
+  time(r).steps.push({ label: "散步", basis: "given", minMinutes: 30, maxMinutes: 30 });
+  assert.ok(rules(r).includes("decision_timing"));
+});
+
+test("a deadline can be derived, but an actual first service, last service or another deadline cannot be invented", () => {
+  const r = fixture();
+  r.brief.limits[0]!.available!.end = "11:00";
+  const o = r.draft.options[0]!;
+  o.tradeoff = "08:30首班船。倒推最晚须在08:25发车。";
+  assert.deepEqual(rules(r), []);
+  assert.match(evaluateTiming(r.brief, time(r)).lines.join(""), /最早可用时刻之前起步.*08:25/);
+  for (const text of ["08:25首班船", "倒推须在08:26发车", "08:30末班船", "08:25发车"]) {
+    o.tradeoff = text;
+    assert.ok(rules(r).includes("time_statement"), text);
+  }
+  o.tradeoff = "首班也来不及";
+  time(r).steps[1]!.finishBy = "09:30";
+  assert.deepEqual(rules(r), []);
+  time(r).steps[1]!.finishBy = "09:31";
+  assert.ok(rules(r).includes("decision_timing"));
+});
+
+test("variable events retain a subtotal between consecutive starts without inventing a clock or bounding a wait", () => {
+  const r = conditional();
+  r.brief.limits = [];
+  const t = time(r);
+  t.steps = [
+    { label: "从住处步行", basis: "estimate", minMinutes: 15, maxMinutes: 25 },
+    { label: "取材料", anchor: "领取开始", basis: "estimate", minMinutes: 10, maxMinutes: 10 },
+    { label: "等待交接", basis: "unknown", minMinutes: 0, maxMinutes: null },
+    { label: "搬运", basis: "estimate", minMinutes: 20, maxMinutes: 30 },
+    { label: "制作", anchor: "开课", basis: "estimate", minMinutes: 40, maxMinutes: 40 },
+    { label: "回住处", basis: "estimate", minMinutes: 15, maxMinutes: 20 },
+  ];
+  t.gate!.check = "向主办方确认领取和开课间隔，核实能否在40分钟预算之外容纳交接等待";
+  assert.deepEqual(rules(r), []);
+  const { lines, metrics } = evaluateTiming(r.brief, t);
+  assert.equal(metrics.upper, null);
+  assert.match(lines.join("\n"), /领取开始 → 开课 · 分段预算 30–40 分钟，另加待核/);
+  assert.match(lines.join("\n"), /开课 → 西码头 · 分段预算 55–60 分钟/);
+  assert.doesNotMatch(lines.join("\n"), /\d\d:\d\d/);
+  t.gate!.check = "搬运与领料只需27分钟";
+  assert.ok(rules(r).includes("timing_prose"));
+  t.steps[2]!.anchor = "订单编号 1234";
+  assert.ok(rules(r).includes("public_text"));
+});
+
+test("a genuine wait is absorbed by a flexible departure, never a fixed one", () => {
+  const r = conditional();
+  r.brief.limits = [{ available: { start: "07:00", end: "11:00" }, maxMinutes: 50 }];
+  const t = time(r);
+  t.steps = [
+    {
+      label: "艺术课",
+      notBefore: "09:00",
+      startBy: "09:00",
+      basis: "given",
+      minMinutes: 30,
+      maxMinutes: 30,
+    },
+  ];
+  const flexible = evaluateTiming(r.brief, t);
+  assert.equal(flexible.metrics.upper, 50);
+  assert.equal(flexible.metrics.status, "estimated");
+  assert.match(flexible.lines.join(""), /08:40 起算/);
+  t.start = "07:00";
+  assert.equal(evaluateTiming(r.brief, t).metrics.shortfall, 100);
+});
+
+test("a full rendered gate excerpt counts, and private labels stay out of every public answer field", () => {
+  const r = conditional();
+  r.brief.needs = [
+    {
+      id: "time",
+      origin: "prompt",
+      task: "constraint",
+      decision: "constraint",
+      quote: "制作课",
+      actor: "本人",
+      expectation: "准点开课",
+    },
+  ];
+  assert.deepEqual(
+    auditIssues(r, {
+      issues: [],
+      checks: [
+        {
+          id: "time",
+          outcome: "gap",
+          evidence: [{ target: "option-1", quote: "采用前核对 · 向渡运方查实际开航" }],
+        },
+      ],
+    }),
+    [],
+  );
+  for (const field of ["title", "conclusion", "next"] as const) {
+    const test = structuredClone(r);
+    test.draft[field] = "旅客姓名：测试甲";
+    assert.ok(rules(test).includes("public_text"));
+  }
+});
+
+test("totals for one mode span breaks and exclude forced waits and unrelated activities", () => {
+  const r = fixture();
+  const t = time(r);
+  t.steps[0]!.category = "transit";
+  t.steps[2]!.category = "transit";
+  t.steps[1]!.category = "activity";
+  const { lines, metrics } = evaluateTiming(r.brief, t);
+  assert.equal(metrics.lower, 120);
+  const sums = "分项试算（已计入全程） · 乘车船等交通 70 分钟 · 活动 30 分钟";
+  assert.ok(lines.includes(sums));
+  assert.ok(auditInput({ prompt: r.words![0]!, notes: [], today: "2027-02-01" }, r).includes(sums));
+  assert.equal(lines.filter((l) => l.startsWith("- ") && l.includes(" · 乘车船等交通")).length, 2);
+});
+
+test("one open duration does not turn another category into an unbounded estimate", () => {
+  const r = conditional();
+  r.brief.limits = [];
+  const t = time(r);
+  t.steps = [
+    { label: "骑往渡口", category: "cycling", basis: "estimate", minMinutes: 15, maxMinutes: 25 },
+    { label: "等船", category: "waiting", basis: "unknown", minMinutes: 5, maxMinutes: null },
+    { label: "乘船", basis: "given", minMinutes: 35, maxMinutes: 35 },
+    { label: "等候取车", category: "waiting", basis: "estimate", minMinutes: 10, maxMinutes: 20 },
+    { label: "骑到集合点", category: "cycling", basis: "estimate", minMinutes: 20, maxMinutes: 25 },
+  ];
+  const { lines, metrics } = evaluateTiming(r.brief, t);
+  assert.equal(metrics.lower, 85);
+  assert.equal(metrics.upper, null);
+  assert.match(lines.join("\n"), /骑行 35–50 分钟 · 单列等候 下限 15 分钟，上限待核/);
+  assert.deepEqual(rules(r), []);
+  assert.equal(
+    decisionSchema.safeParse({
+      ...r.draft,
+      options: [
+        { ...r.draft.options[0], timing: { ...t, steps: [{ ...t.steps[0], category: "custom" }] } },
+      ],
+    }).success,
+    false,
+  );
+});
+
+test("one compound input does not establish two independent durations", () => {
+  for (const phrase of ["1小时15分钟", "1 hour and 15 minutes", "１小时１５分"]) {
+    const r = conditional();
+    r.words = ["只能坐船，航行" + phrase];
+    r.brief.limits = [];
+    const leg = { label: "出海", basis: "given" as const, minMinutes: 75, maxMinutes: 75 };
+    time(r).steps = [leg];
+    assert.deepEqual(rules(r), []);
+    for (const fragment of [15, 60]) {
+      leg.minMinutes = leg.maxMinutes = fragment;
+      assert.ok(rules(r).includes("decision_timing"));
+    }
+  }
+});

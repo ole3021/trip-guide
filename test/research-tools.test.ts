@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { CodeContext, JsonValue, StorageApi, WebApi } from "@intloom/loom-sdk";
+import { checkOffer, words } from "../src/review.ts";
+import { clean } from "../src/research.ts";
+import { suzhou } from "../src/suzhou.ts";
 import {
   evidenceIndex,
   indexResearch,
@@ -50,14 +53,160 @@ function fixture() {
       return { status: "ok", url, text, retrievedAt: received, truncated: true };
     },
   };
-  const ctx = (stepName: string) =>
-    ({ storage, web, signal: new AbortController().signal, stepName }) as CodeContext;
+  const ctx = (stepName: string, index?: number, executionId = stepName) => {
+    const stepPath: CodeContext["stepPath"] = [
+      ...(index === undefined ? [] : [{ kind: "loop" as const, name: "explore", index }]),
+      { kind: "step", name: stepName },
+    ];
+    return {
+      storage,
+      web,
+      signal: new AbortController().signal,
+      stepName,
+      executionId,
+      stepPath,
+    } as CodeContext;
+  };
   const search = (step: string, ...queries: ReturnType<typeof query>[]) =>
     researchTripTool.fn(researchTripTool.inputSchema.parse({ queries }), ctx(step));
   const read = (step: string, ...ids: string[]) =>
     readEvidence.fn(readEvidence.inputSchema.parse({ ids }), ctx(step));
-  return { storage, web, calls, data, fetched, search, read };
+  return { storage, web, calls, data, fetched, search, read, ctx };
 }
+
+test("each offer needs a receipt in its own repeat iteration and execution", async () => {
+  const f = fixture();
+  const offer = { context: "夜间接驳末班 20:30", question: "更喜欢哪边？" };
+  const answers = ["想拍照", "自驾", "住一晚", clean("20:30 前回去，旅客姓名：测试甲 /private")];
+  assert.match(answers[3]!, /\/private/);
+  assert.doesNotMatch(answers[3]!, /测试甲/);
+  assert.doesNotMatch(clean("https://example.org/private"), /\/private/);
+  assert.match(clean("旅客姓名：测试甲 /private /stop"), /\/private \/stop/);
+  assert.doesNotMatch(clean("https://example.org/stop"), /\/stop/);
+  const trip = {
+    prompt: "比较两地",
+    notes: [],
+    today: received,
+    turns: answers.map((answer, i) => ({
+      ...offer,
+      candidates: ["夜景"],
+      turnId: "turn-" + (i + 1),
+      answer,
+    })),
+  };
+  assert.deepEqual(words(trip), [trip.prompt, ...answers]);
+  f.web.read = async ({ url }) => ({
+    status: "ok",
+    url,
+    text: url.endsWith("-1") ? offer.context : "晚餐20:30。末班车21:30。",
+    retrievedAt: received,
+    truncated: false,
+  });
+  const check = (index: number) => checkOffer.fn({ offer, trip }, f.ctx("checkOffer", index));
+  await evidenceIndex(f, "古镇");
+  await researchTripTool.fn({ queries: [query("古镇 夜间接驳")] }, f.ctx("propose", 0));
+  assert.match((await check(0)).join(), /尚未核实/);
+  await readEvidence.fn({ ids: ["s2"] }, f.ctx("propose", 0));
+  assert.match((await check(0)).join(), /尚未核实/);
+  await readEvidence.fn({ ids: ["s1"] }, f.ctx("propose", 0));
+  assert.deepEqual(await check(0), []);
+  assert.match((await check(1)).join(), /尚未核实/);
+  await readEvidence.fn({ ids: ["s1"] }, f.ctx("propose", 1));
+  assert.deepEqual(await check(1), []);
+  await readEvidence.fn({ ids: ["s9"] }, f.ctx("propose", 1, "retry"));
+  assert.match((await check(1)).join(), /尚未核实/);
+  assert.deepEqual(await check(0), []);
+  assert.deepEqual(await checkOffer.fn({ offer: null, trip }, f.ctx("checkOffer", 2)), []);
+  const unsafe = { context: "旅客姓名：测试甲", question: "接着比较吗？" };
+  const issues = await checkOffer.fn({ offer: unsafe, trip }, f.ctx("checkOffer", 2));
+  assert.match(issues.join(), /个人资料/);
+  assert.doesNotMatch(issues.join(), /测试甲/);
+});
+
+test("a stable region reuses the cache without restoring retired receipts or web budget", async () => {
+  const f = fixture();
+  await evidenceIndex(f, "West Lake");
+  const a = await f.search("propose", query("湖边"));
+  await f.read("propose", "s1");
+  assert.deepEqual(await evidenceIndex(f, "  ＷＥＳＴ   lake "), a);
+  assert.deepEqual(await readIds(f, "propose"), ["s1"]);
+  await evidenceIndex(f, "苏州");
+  const b = await researchTripTool.fn({ queries: [query("运河")] }, f.ctx("propose", 3));
+  assert.deepEqual(b.pages, []);
+  assert.equal(b.checks[0]!.status, "deferred");
+  assert.equal(f.calls.length, 3);
+  assert.deepEqual(
+    (await f.search("plan", query("运河"))).pages.map((p) => p.id),
+    ["s3", "s4"],
+  );
+  const again = await evidenceIndex(f, "west lake");
+  assert.deepEqual(again.pages, a.pages);
+  assert.equal(again.requests, 6);
+  assert.equal(again.sourceCount, 4);
+  assert.deepEqual(await readIds(f, "propose"), []);
+  assert.deepEqual((await f.read("plan", "s1", "s3")).missing, ["s3"]);
+  assert.deepEqual(await f.search("plan", query("湖边")), again);
+  assert.equal(f.calls.length, 6);
+});
+
+test("interrupted tool dispatch cannot refund requests or reuse a saved page ID", async () => {
+  const f = fixture();
+  const read = f.web.read;
+  f.web.read = (input) => {
+    if (input.url.endsWith("-2")) throw new Error("interrupted provider");
+    return read(input);
+  };
+  await assert.rejects(f.search("propose", query("桥")), /interrupted provider/);
+  assert.equal((await evidenceIndex(f)).requests, 3);
+  assert.equal((await f.search("propose", query("湖"))).remaining, 17);
+  assert.ok(f.data.has("source-s1"));
+  f.web.read = read;
+  const after = await f.search("plan", query("湖"));
+  assert.equal(after.pages[0]!.id, "s2");
+  assert.equal(after.requests, 6);
+});
+
+test("conditional advice can verify cached originals but never start detailed research", async () => {
+  const f = fixture();
+  await evidenceIndex(f, "青湾");
+  const first = await f.search("propose", query("青湾 湖岸"));
+  await evidenceIndex(f, undefined, { conditional: true });
+  for (const author of ["plan", "correctDraft", "repair"]) {
+    const result = await f.search(author, query("青湾 饭店"));
+    assert.equal(result.requests, first.requests);
+    assert.match(result.diagnostics.join(" "), /不再检索/);
+    assert.equal((await f.read(author, "s1")).pages[0]?.text, text);
+  }
+  assert.equal(f.calls.length, first.requests);
+});
+
+test("answers using only supplied inputs do not acquire a generic missing-web warning", async () => {
+  const f = fixture();
+  const option = { name: "路线甲", tradeoff: "预留20分钟", condition: "按题设", facts: [] };
+  const answer = {
+    decision: "question" as const,
+    title: "时间换算",
+    conclusion: "可游览40分钟",
+    next: "按时离场",
+    options: [option],
+  };
+  for (const decision of ["question", "comparison"] as const)
+    assert.deepEqual((await loadResearch(f, { ...answer, decision })).gaps, []);
+  const fact = { sourceId: "s1", claim: "门票", quote: "未读取原文" };
+  for (const draft of [
+    suzhou.draft,
+    { ...answer, options: [{ ...option, facts: [fact] }] },
+    { ...answer, decision: "conditional" as const },
+    { ...answer, decision: "infeasible" as const },
+  ])
+    assert.match((await loadResearch(f, draft)).gaps.join(" "), /未进行网页检索/);
+  assert.doesNotMatch((await loadResearch(f, suzhou.draft)).gaps.join(" "), /公开规则和条件待核实/);
+  await f.search("propose", query("我的地址"));
+  assert.match((await loadResearch(f, answer)).gaps.join(" "), /未进行网页检索/);
+  f.web.search = async () => ({ status: "not_configured" });
+  await f.search("plan", query("湖岸"));
+  assert.match((await loadResearch(f, answer)).gaps.join(" "), /未配置网页检索/);
+});
 
 test("ordered research returns only the index; reads are per stage and never charge web requests", async () => {
   const f = fixture();

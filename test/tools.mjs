@@ -23,12 +23,15 @@ const queries = [
 ];
 const orient = {
   requests: [{ ...need, open: false }],
-  summary: "水边拍照",
-  scenes: [],
-  firstChoice: "沿岸步行",
-  tradeoff: "避开风浪",
+  ...(baseline && {
+    summary: "水边拍照",
+    scenes: [],
+    firstChoice: "沿岸步行",
+    tradeoff: "避开风浪",
+  }),
 };
 const brief = {
+  ...(!baseline && { region: "青湾", anchors: { destination: "lake", transport: null } }),
   needs: [
     {
       ...need,
@@ -50,7 +53,12 @@ const brief = {
   experience: [queries[1]],
   focus: queries.slice(2, 6),
 };
-const proposal = { primary: "沿岸拍水纹", comparisons: [], experience: [queries[6]] };
+const proposal = {
+  ...(!baseline && { conflict: null }),
+  primary: "沿岸拍水纹",
+  comparisons: [],
+  experience: [queries[6]],
+};
 const quote = "青湾东岸步道仅供步行通行";
 const draft = {
   title: "青湾倒影",
@@ -88,7 +96,7 @@ const approved = {
     {
       id: need.id,
       outcome: "fulfilled",
-      evidence: [{ target: "arrangement-walk", quote: "拍倒影" }],
+      evidence: [{ target: "arrangement-walk", quote: "等风停再拍" }],
     },
   ],
   issues: [],
@@ -104,7 +112,10 @@ const search = (...ids) => ({
   },
 });
 const read = { name: "readEvidence", args: { ids: ["s8"] } };
+const firstPage = { name: "readEvidence", args: { ids: ["s1"] } };
 const validate = { name: "validateTrip", args: {} };
+const shuttle = "夜间接驳末班车20:30";
+const openShuttle = "夜间接驳末班未知，须查交通公告";
 const start = [orient, brief, search(0, 1), proposal, search(2, 3, 4, 5, 6), search(7)];
 const success = baseline
   ? [orient, brief, proposal, { query: queries[7] }, draft, approved]
@@ -128,11 +139,12 @@ const web = {
       url,
       text:
         prefix +
+        (key === 0 && run.scenario === "loop receipts" ? shuttle + "。" : "") +
         "湖岸步道随水面弯曲，树影映在水上，清晨可以看见水纹。".repeat(205).slice(0, run.length) +
         "。BODY_" +
         key +
         "。" +
-        (key === 7 ? quote : ""),
+        (key === 7 ? (run.scenario.startsWith("traffic") ? shuttle : quote) : ""),
     };
   },
 };
@@ -184,7 +196,14 @@ globalThis.fetch = async (input, init) => {
 const metrics = [];
 try {
   const { loom } = await kernel.resolveLoom({ directory: build });
-  async function replay(scenario, script, length, expected = "saved", request = prompt) {
+  async function replay(
+    scenario,
+    script,
+    length,
+    expected = "saved",
+    request = prompt,
+    answers = [],
+  ) {
     run = { scenario, script, length, queries: [], reads: 0, rounds: [] };
     const began = performance.now();
     const { runId } = await kernel.startRun({
@@ -193,6 +212,12 @@ try {
       workDir: root,
       input: { prompt: request },
     });
+    for (const value of answers) {
+      await assert.rejects(kernel.waitRun(runId), /Workflow is suspended/);
+      const { workflow } = await kernel.getRun(runId);
+      const answer = await kernel.submitAnswer(workflow.waitingFor, { status: "answered", value });
+      assert.equal(answer.status, "accepted");
+    }
     const result = await kernel.waitRun(runId);
     const ms = Math.round(performance.now() - began);
     assert.equal(result.execution.status, "succeeded", JSON.stringify(result.execution));
@@ -202,7 +227,10 @@ try {
     const model = run.rounds.map(({ body }) => JSON.stringify(body));
     assert.doesNotMatch(model.join(""), /NOT_AN_ORIGINAL/);
     if (!baseline) {
-      assert.doesNotMatch(model.join(""), /BODY_[0-6]/);
+      assert.doesNotMatch(
+        model.join(""),
+        scenario === "loop receipts" ? /BODY_[1-6]/ : /BODY_[0-6]/,
+      );
       assert.match(model[2], /overview 用来了解区域/);
       for (const { body } of run.rounds) {
         for (const part of body.input) {
@@ -221,8 +249,26 @@ try {
       web: run.reads + run.queries.length,
     };
     console.log(JSON.stringify(counts));
+    if (scenario === "loop receipts") {
+      assert.equal(counts.web, 4);
+      assert.match(model[4], /BODY_0/);
+      assert.match(model[7], /deferred/);
+      assert.match(model[7], /\bs1\b/);
+      assert.match(outcome.value.data.issues.join(" "), /尚未核实/);
+    }
     if (expected !== "saved") {
       assert.deepEqual(result.files, []);
+      return;
+    }
+    if (scenario === "arithmetic question") {
+      assert.equal(counts.web, 0);
+      assert.equal(result.files.length, 1);
+      const text = await readFile(result.files[0].path, "utf8");
+      assert.match(text, /拍摄40分钟/);
+      assert.doesNotMatch(
+        text + outcome.value.summary + model.at(-1),
+        /未进行网页检索|部分资料待确认/,
+      );
       return;
     }
     if (scenario === "unavailable question") {
@@ -239,6 +285,39 @@ try {
     assert.equal(guide.schemaVersion, 3);
     assert.deepEqual(guide.groups[0].selected, ["walk"]);
     assert.doesNotMatch(JSON.stringify(guide), /BODY_|"quote"|NOT_AN_ORIGINAL|expectation/);
+    if (scenario === "traffic" || scenario === "traffic deep check") {
+      const deeper = scenario === "traffic deep check";
+      const source = deeper ? "s3" : "s1";
+      if (deeper) {
+        const { content } = run.rounds[4].body.input.find((part) => part.role === "user");
+        const plan = JSON.parse(typeof content === "string" ? content : content[0].text);
+        assert.deepEqual(plan.brief.openChecks, [{ day: 1, condition: openShuttle }]);
+        assert.equal(plan.brief.conditional, undefined);
+        assert.equal(plan.research.requests, 4);
+        assert.deepEqual(run.queries, [queries[0], queries[1], queries[7]]);
+        assert.equal(run.reads, 3);
+        assert.match(model[6], /BODY_7/);
+        assert.match(model[8], /BODY_7/);
+        assert.doesNotMatch(JSON.stringify(guide), /openChecks|resolves|末班未知/);
+      }
+      assert.equal(counts.web, deeper ? 6 : 2);
+      assert.equal(guide.title, deeper ? draft.title : "青湾夜归");
+      assert.ok(!("routes" in guide));
+      assert.match(guide.groups[0].advice, /接驳回站/);
+      assert.ok(guide.activities[0].facts[0].claim.includes(shuttle));
+      assert.equal(guide.activities[0].facts[0].sourceId, source);
+      assert.deepEqual(
+        guide.sources.map((s) => s.id),
+        [source],
+      );
+      const markdown = await readFile(
+        result.files.find((f) => f.path.endsWith(".md")).path,
+        "utf8",
+      );
+      assert.ok(markdown.includes(shuttle));
+      assert.match(markdown, /https:\/\/example.org\/info\/7/);
+      return;
+    }
     if (scenario === "schedule repair") {
       assert.match(model[5], /schedule_visit_walking/);
       assert.match(model[6], /maxWalkingMinutes/);
@@ -265,6 +344,18 @@ try {
       assert.match(model[10], /BODY_7/);
       assert.match(model[11], /旅行指南编辑/);
     }
+    if (scenario === "discarded edit") {
+      assert.equal(guide.title, draft.title);
+      assert.match(outcome.value.summary, /独立审核通过的原稿/);
+      for (const file of result.files)
+        assert.doesNotMatch(await readFile(file.path, "utf8"), /23:00|新增末班车/);
+    }
+    if (scenario === "retried edit") {
+      assert.equal(guide.title, "青湾水岸摄影");
+      assert.match(model[12], /整理稿更改了已审事实/);
+      assert.doesNotMatch(model[12], /新增末班车/);
+      assert.match(model[13], /approvedCopy/);
+    }
     if (scenario === "edited") {
       assert.equal(guide.title, "青湾水岸摄影");
       assert.match(model[12], /approvedCopy/);
@@ -273,6 +364,26 @@ try {
   }
   for (const length of [120, 4800]) await replay("matched", success, length);
   if (!baseline && !process.env.TRIP_CAPTURE) {
+    // The first offer was verified. A later iteration can reuse its page, but must
+    // read it again. Rewording the overview neither drops the page nor refunds requests.
+    const offer = { ...proposal, primary: shuttle, question: "想试试夜景吗？" };
+    await replay(
+      "loop receipts",
+      [
+        orient,
+        brief,
+        search(0, 1),
+        firstPage,
+        offer,
+        { ...brief, overview: "青湾冬季" },
+        search(2),
+        offer,
+      ],
+      120,
+      "needs_revision",
+      prompt,
+      ["还有别的玩法吗？"],
+    );
     await replay("skipped body", [...start, draft, draft], 120, "needs_revision");
     await replay(
       "skipped review read",
@@ -282,6 +393,112 @@ try {
     );
     const uncited = structuredClone(draft);
     uncited.activities[0].facts = [];
+    // The only citation belongs to the return leg. Neither the author nor the
+    // reviewer of an edited guide can rely on another draft's receipt.
+    const startPoint = { start: "湖岸", end: "车站" };
+    const transfer = {
+      ...brief.needs[0],
+      id: "return",
+      task: "support",
+      quote: "接驳回站",
+      expectation: "接驳回站",
+    };
+    const byBus = {
+      ...brief,
+      mode: "area",
+      anchors: { destination: "lake", transport: "return" },
+      needs: [...brief.needs, transfer],
+    };
+    const leg = {
+      kind: "shuttle",
+      label: "接驳回站",
+      departBy: "20:30",
+      basis: "source",
+      minMinutes: 15,
+      maxMinutes: 30,
+      condition: "提前到站，排队过长改打车",
+      fact: { sourceId: "s1", claim: shuttle, quote: shuttle },
+    };
+    const byBusDraft = {
+      ...uncited,
+      routes: [{ ...startPoint, groupId: "shore", core: ["walk"], legs: [leg] }],
+    };
+    const transportReview = {
+      ...approved,
+      stress: {
+        earlyReturn: "缩短拍摄",
+        transportChange: "改打车并复查车程",
+        removeOptions: "仍可拍摄",
+      },
+      checks: [
+        ...approved.checks,
+        { id: "return", outcome: "fulfilled", evidence: [{ target: "guide", quote: "接驳回站" }] },
+      ],
+    };
+    const outline = [
+      {
+        ...startPoint,
+        coreMinutes: 20,
+        travelMinutes: 30,
+        reserveMinutes: 0,
+        condition: leg.condition,
+      },
+    ];
+    const routePrompt = "青湾拍水面倒影，接驳回站，按区域安排。";
+    const initial = [orient, byBus, { ...proposal, outline }, search(7)];
+    const editedRoute = [
+      ...initial,
+      firstPage,
+      byBusDraft,
+      firstPage,
+      transportReview,
+      { ...keep, title: "青湾夜归" },
+    ];
+    await replay(
+      "traffic unread author",
+      [...initial, byBusDraft, byBusDraft],
+      120,
+      "needs_revision",
+      routePrompt,
+    );
+    await replay(
+      "traffic unread edit",
+      [...editedRoute, transportReview],
+      120,
+      "needs_revision",
+      routePrompt,
+    );
+    await replay(
+      "traffic",
+      [...editedRoute, firstPage, transportReview],
+      120,
+      "saved",
+      routePrompt,
+    );
+    // Spend all four exploration requests before the proposal. Only a new
+    // reference fetched during planning can resolve this group's last shuttle.
+    const thirdPage = { name: "readEvidence", args: { ids: ["s3"] } };
+    const resolved = structuredClone(byBusDraft);
+    resolved.routes[0].legs[0].fact.sourceId = "s3";
+    resolved.routes[0].resolves = ["s3"];
+    await replay(
+      "traffic deep check",
+      [
+        orient,
+        byBus,
+        search(0, 1),
+        { ...proposal, outline: [{ ...outline[0], criticalUnknown: openShuttle }] },
+        search(7),
+        thirdPage,
+        resolved,
+        thirdPage,
+        transportReview,
+        keep,
+      ],
+      120,
+      "saved",
+      routePrompt,
+    );
     await replay("unavailable", [orient, brief, search(0), proposal, uncited, approved, keep], 120);
     await replay(
       "unverified offer",
@@ -301,6 +518,33 @@ try {
       "needs_revision",
     );
     const ask = { ...brief, request: "question", needs: [{ ...brief.needs[0], task: "answer" }] };
+    const total = "可拍摄40分钟";
+    await replay(
+      "arithmetic question",
+      [
+        orient,
+        ask,
+        proposal,
+        {
+          decision: "question",
+          title: "拍摄时长",
+          conclusion: total,
+          next: "按时收拾设备",
+          options: [
+            { name: "拍摄", tradeoff: total, condition: "总计60分钟减去准备20分钟", facts: [] },
+          ],
+        },
+        {
+          checks: [
+            { id: need.id, outcome: "fulfilled", evidence: [{ target: "option-1", quote: total }] },
+          ],
+          issues: [],
+        },
+      ],
+      120,
+      "saved",
+      "青湾拍水面倒影，有60分钟，去掉准备20分钟，还能拍多久？",
+    );
     const answer = {
       decision: "question",
       title: "湖岸摄影",
@@ -343,6 +587,10 @@ try {
     );
     const edited = [...success.slice(0, -1), { ...keep, title: "青湾水岸摄影" }];
     await replay("edited", [...edited, read, approved], 120);
+    const invalid = { ...keep, title: "新增末班车 23:00" };
+    const retry = [...success.slice(0, -1), invalid];
+    await replay("retried edit", [...retry, edited.at(-1), read, approved], 120);
+    await replay("discarded edit", [...retry, invalid], 120);
     await replay(
       "editor changed meaning",
       [...edited, read, { ...approved, issues: ["标题改变了地点"] }],

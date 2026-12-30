@@ -132,6 +132,9 @@ export function coversDates({ quote, first, last }: NonNullable<Arrangement["ann
 
 const numbers = (s: string) => (s.match(/\d+(?:\.\d+)?/gu) ?? []).map(Number);
 
+export const transportSchedule =
+  /(?:末班|首班|第一班|最后一班|最早出发|发车|开车时间|停运|班次|(?:first|last) (?:bus|train|shuttle)|earliest departure|departs?)/iu;
+
 const optional = /无需预约|免预约|不用预约|不需要预约|no reservation (?:required|needed)/iu;
 const mandatory =
   /(?:必须|须|需|实行|仅限|只接受)(?:提前|实名制?|分时段|网上|线上|预约制){0,3}预约|reservations? (?:are )?required/iu;

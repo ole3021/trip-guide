@@ -1,5 +1,5 @@
 import { finding, indexById, reasons, reporter } from "./findings.ts";
-import type { Brief, Guide } from "./contract.ts";
+import type { Brief, Guide, Route } from "./contract.ts";
 import { applies, closingEntry } from "./evidence.ts";
 import { publicSource, publicTextIssues } from "./public.ts";
 import { itinerary, minutes, type Admission, type RouteTotals } from "./schedule.ts";
@@ -13,6 +13,7 @@ export function readerFindings(
   guide: Omit<Guide, "version">,
   limits: Brief["limits"],
   totals?: RouteTotals[],
+  routes?: Route[],
 ) {
   const issues = publicTextIssues(guide).map((reason) => finding("public_text", reason, ["guide"]));
   const issue = reporter(issues);
@@ -196,7 +197,7 @@ export function readerFindings(
       }
     }
   }
-  issues.push(...itinerary(guide, limits, admission, arrangements, totals));
+  issues.push(...itinerary(guide, limits, admission, arrangements, totals, routes));
   if (used.size !== arrangements.size)
     issue(
       "unassigned_arrangement",

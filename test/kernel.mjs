@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { discovery } from "./discovery.mjs";
 import { onlineCheck } from "./online.mjs";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
@@ -194,13 +195,14 @@ try {
     },
   ];
   const indexed = (quote, id = "photo") => [{ id, quote, open: false }];
+  const location = { region: "杭州", anchors: { destination: "photo", transport: null } };
   const unchanged = { activities: [], groups: [] };
   const approved = {
     checks: [
       {
         id: "photo",
         outcome: "fulfilled",
-        evidence: [{ target: "arrangement-walk", quote: "拍倒影" }],
+        evidence: [{ target: "arrangement-walk", quote: "在岸边公共空间等船过" }],
       },
     ],
     issues: [],
@@ -209,15 +211,10 @@ try {
     const interactive = scenario === "file";
     const orient = {
       requests: indexed(interactive ? "杭州拍一段水边的倒影" : "杭州水边"),
-      summary: "想去水边",
-      scenes: [],
-      firstChoice: "湖岸",
-      tradeoff: "人多",
     };
-    if (interactive)
-      orient.choices = [{ question: "保留水边摄影吗？", options: ["倒影为主", "沿岸街景"] }];
     const brief = {
       purpose: "拍水面",
+      ...location,
       request: "guide",
       needs: interactive ? intent("杭州拍一段水边的倒影", "notes") : intent("杭州水边"),
       flexible: "独自散步",
@@ -242,12 +239,24 @@ try {
     }
     replies.push(orient);
     if (scenario === "prompt") replies.push(invented);
+    if (interactive)
+      replies.push(brief, {
+        conflict: null,
+        primary: "倒影为主",
+        comparisons: ["沿岸街景"],
+        question: "保留水边摄影吗？",
+      });
     replies.push(brief, {
+      conflict: null,
       primary: "在公开步道看倒影",
       comparisons: [],
       ...(interactive ? { question: "需要另付费坐船吗？" } : {}),
     });
-    if (interactive) replies.push({ ...brief, flexible: "只走路，不乘船" });
+    if (interactive)
+      replies.push(
+        { ...brief, flexible: "只走路，不乘船" },
+        { conflict: null, primary: "沿岸步行", comparisons: [] },
+      );
     if (interactive)
       replies.push({ ...draft, groups: [{ ...draft.groups[0], selected: ["broken"] }] });
     if (scenario === "rejected") {
@@ -303,20 +312,20 @@ try {
     assert.equal(replies.length, 0);
     console.log("Completed", start.runId, interactive ? "file, question and repair" : "prompt");
   }
-  assert.equal(requests.length, 23);
+  assert.equal(requests.length, 26);
   assert.ok(requests[0].includes("想在杭州拍一段"));
-  assert.ok(requests[1].includes("保留拍摄"));
-  assert.ok(requests[4].includes("只走路，不乘船"));
-  assert.ok(requests[5].includes("首选重复或跨组"));
-  for (const i of [4, 5, 6]) {
+  assert.ok(requests[3].includes("保留拍摄"));
+  assert.ok(requests[7].includes("只走路，不乘船"));
+  assert.ok(requests[8].includes("首选重复或跨组"));
+  for (const i of [7, 8, 9]) {
     assert.match(requests[i], /倒影为主/);
     assert.match(requests[i], /沿岸街景/);
     assert.match(requests[i], /需要另付费坐船吗/);
     assert.match(requests[i], /只走路，不乘船/);
   }
-  assert.doesNotMatch(requests[6], /首选重复或跨组/);
-  assert.match(requests[6], /拍摄湖面倒影/);
-  assert.match(requests[7], /旅行指南编辑/);
+  assert.doesNotMatch(requests[9], /首选重复或跨组/);
+  assert.match(requests[9], /拍摄湖面倒影/);
+  assert.match(requests[10], /旅行指南编辑/);
   assert.ok(requests.every((body) => !/PRIVATE-(?:123|456|789)/.test(body)));
   assert.deepEqual((await manage("show")).preferences, []);
   const photoRun = async (prompt) => {
@@ -324,13 +333,10 @@ try {
     replies.push(
       {
         requests: indexed("摄影"),
-        summary: "水边摄影",
-        scenes: [],
-        firstChoice: "西湖",
-        tradeoff: "人多",
       },
       {
         purpose: "水边摄影",
+        ...location,
         request: "guide",
         needs: intent("摄影"),
         flexible: "湖边散步",
@@ -341,7 +347,7 @@ try {
         overview: "杭州时令",
         focus: ["西湖摄影", "杭州运河开放"],
       },
-      { primary: "沿湖走", comparisons: [] },
+      { conflict: null, primary: "沿湖走", comparisons: [] },
       draft,
       approved,
       unchanged,
@@ -378,14 +384,10 @@ try {
   assert.deepEqual((await manage("forget quiet")).preferences, []);
   assert.equal((await manage("disable")).enabled, false);
   assert.deepEqual(await manage("clear"), { enabled: false, preferences: [] });
-  assert.equal(requests.length, 41);
+  assert.equal(requests.length, 44);
   replies.push(
     {
       requests: indexed("青湾步道和老街只做比较", "compare"),
-      summary: "比较两种走法",
-      scenes: [],
-      firstChoice: "步道",
-      tradeoff: "稍远",
     },
     {
       purpose: "只要比较",
@@ -410,6 +412,8 @@ try {
         },
       ],
       flexible: "走法",
+      region: "青湾",
+      anchors: { destination: null, transport: null },
       request: "comparison",
       mode: "area",
       dates: [],
@@ -418,7 +422,7 @@ try {
       overview: "青湾",
       focus: ["青湾步道", "青湾老街"],
     },
-    { primary: "步道适合散步", comparisons: ["老街可沿途休息"] },
+    { conflict: null, primary: "步道适合散步", comparisons: ["老街可沿途休息"] },
     {
       decision: "comparison",
       title: "两种走法",
@@ -450,21 +454,18 @@ try {
   assert.equal(compared.files.length, 1);
   assert.match(await readFile(compared.files[0].path, "utf8"), /老街.*步道/s);
   assert.doesNotMatch(await readFile(compared.files[0].path, "utf8"), /酒店|needs|evidence/);
-  assert.equal(requests.length, 46);
+  assert.equal(requests.length, 49);
   for (const pass of [true, false]) {
     const start = requests.length;
     const reject = { checks: [], issues: ["缺少明确的倒影体验，内部检查"] };
     replies.push(
       {
         requests: indexed("拍倒影"),
-        summary: "杭州水边",
-        firstChoice: "岸边",
-        tradeoff: "人多",
-        scenes: [],
       },
       {
         purpose: "拍倒影",
         flexible: "无",
+        ...location,
         request: "guide",
         mode: "free",
         dates: [],
@@ -474,7 +475,7 @@ try {
         overview: "杭州时令",
         focus: ["杭州水面", "湖岸开放"],
       },
-      { primary: "在岸边看倒影", comparisons: [] },
+      { conflict: null, primary: "在岸边看倒影", comparisons: [] },
       { ...draft, activities: [{ ...draft.activities[0], how: "随便走走" }] },
       reject,
       draft,
@@ -494,7 +495,7 @@ try {
         /内部检查|不用再问|evidence|expectation/,
       );
   }
-  assert.equal(requests.length, 61);
+  assert.equal(requests.length, 64);
   // The planner can refine one choice without replacing the other. A reviewer
   // cannot accept the old draft by omitting the second assignment from its report.
   const open = [
@@ -513,6 +514,7 @@ try {
   ];
   const both = {
     needs: open,
+    ...location,
     purpose: "湖边摄影和晚餐",
     request: "guide",
     flexible: "不排时间",
@@ -524,8 +526,8 @@ try {
     focus: ["湖岸风光", "晚餐选择"],
   };
   const selected = [
-    ...intent("1A", "decide"),
-    { ...intent("2B", "decide")[0], id: "meal", expectation: "家常菜晚餐" },
+    ...intent("1A", "turn-1"),
+    { ...intent("2B", "turn-1")[0], id: "meal", expectation: "家常菜晚餐" },
   ];
   const full = structuredClone(draft);
   full.activities.push({
@@ -549,19 +551,17 @@ try {
   replies.push(
     {
       requests: open.map(({ id, quote }) => ({ id, quote, open: true })),
-      summary: "散步和吃饭",
-      scenes: [],
-      firstChoice: "湖边",
-      tradeoff: "宜早到",
     },
     both,
     {
+      conflict: null,
       primary: "湖边散步",
       comparisons: [],
       choices: [{ need: "photo", question: "选什么画面？", options: ["A. 拍倒影", "B. 拍行人"] }],
     },
     { ...both, needs: selected.slice(0, 1) },
     { ...both, needs: selected },
+    { conflict: null, primary: "水边倒影和家常菜", comparisons: [] },
     { ...draft, groups: [{ ...draft.groups[0], selected: ["broken"] }] },
     draft,
     approved,
@@ -572,7 +572,7 @@ try {
         {
           id: "meal",
           outcome: "fulfilled",
-          evidence: [{ target: "arrangement-eat", quote: "家常菜晚餐" }],
+          evidence: [{ target: "arrangement-eat", quote: "选一道时蔬配清蒸鱼" }],
         },
       ],
       issues: [],
@@ -591,27 +591,24 @@ try {
     await readFile(result.files.find((f) => f.path.endsWith(".json")).path, "utf8"),
   );
   assert.deepEqual(guide.groups[0].selected, ["walk", "eat"]);
-  assert.match(requests[65], /meal.*仍需保留/);
-  assert.match(requests[67], /首选重复或跨组/);
-  assert.doesNotMatch(requests[68], /broken/);
-  assert.doesNotMatch(requests[69], /broken/);
-  assert.match(requests[69], /meal.*需要逐项复核|需求与复核条目数量不符/);
+  assert.match(requests[68], /meal.*仍需保留/);
+  assert.match(requests[71], /首选重复或跨组/);
+  assert.doesNotMatch(requests[72], /broken/);
+  assert.doesNotMatch(requests[73], /broken/);
+  assert.match(requests[73], /meal.*需要逐项复核|需求与复核条目数量不符/);
   assert.doesNotMatch(JSON.stringify(guide), /1A 和 2B|expectation|requests|reviewer|origin/);
   assert.equal(replies.length, 0);
-  assert.equal(requests.length, 72);
+  assert.equal(requests.length, 76);
 
   // Only the outstanding choice is asked again. Withdrawing it leaves the other one intact.
   replies.push(
     {
       requests: open.map(({ id, quote }) => ({ id, quote, open: true })),
-      summary: "拍照和吃饭",
-      scenes: [],
-      firstChoice: "水边",
-      tradeoff: "留出用餐时间",
     },
     both,
-    { primary: "走到湖边", comparisons: [] },
+    { conflict: null, primary: "走到湖边", comparisons: [] },
     { ...both, needs: [selected[0], open[1]] },
+    { conflict: null, primary: "湖边用餐", comparisons: [] },
     {
       ...both,
       purpose: "水边拍倒影",
@@ -622,12 +619,13 @@ try {
           ...selected[1],
           task: "excluded",
           decision: "excluded",
-          origin: "refine",
+          origin: "turn-2",
           quote: "晚餐我自理",
           expectation: "不安排用餐",
         },
       ],
     },
+    { conflict: null, primary: "水边拍倒影", comparisons: [] },
     draft,
     {
       checks: [...approved.checks, { id: "meal", outcome: "respected", evidence: [] }],
@@ -651,7 +649,7 @@ try {
   for (const { path } of limited.files)
     assert.doesNotMatch(await readFile(path, "utf8"), /家常菜|晚餐我自理/);
   assert.equal(replies.length, 0);
-  assert.equal(requests.length, 80);
+  assert.equal(requests.length, 86);
   // Two visits can share an activity without sharing a date or a time slot.
   const weekend = structuredClone(draft);
   const condition = "开放范围确认后再去栈桥";
@@ -665,35 +663,72 @@ try {
     advice: "可以自由挑选",
     pool: ["again", "pier"],
     selected: ["again"],
-    unordered: true,
+    unordered: false,
   });
+  const walk = {
+    ...intent("步行")[0],
+    id: "travel",
+    task: "constraint",
+    decision: "constraint",
+    expectation: "仅步行",
+  };
+  const dayLocation = { region: "杭州", anchors: { destination: "photo", transport: "travel" } };
+  const outline = ["西岸", "东岸"].map((start) => ({
+    start,
+    end: "出口",
+    coreMinutes: 30,
+    travelMinutes: 10,
+    reserveMinutes: 0,
+    condition: "预留步行离场",
+  }));
+  weekend.routes = weekend.groups.map(({ id }, i) => ({
+    groupId: id,
+    start: outline[i].start,
+    end: "出口",
+    legs: [
+      {
+        kind: "travel",
+        label: "步行至出口",
+        basis: "estimate",
+        minMinutes: 5,
+        maxMinutes: 10,
+        walkingMinutes: 10,
+        condition: "沿岸离场",
+      },
+    ],
+  }));
+  const stress = {
+    earlyReturn: "缩短拍摄",
+    transportChange: "只在岸边步行",
+    removeOptions: "不影响拍摄",
+  };
+  const travel = { id: "travel", outcome: "respected", evidence: [] };
   replies.push(
     {
       requests: indexed("两天水边摄影"),
-      summary: "两天水边摄影",
-      scenes: [],
-      firstChoice: "湖边",
-      tradeoff: "留意天气",
     },
     {
       ...both,
-      needs: intent("两天水边摄影"),
+      ...dayLocation,
+      needs: [...intent("两天水边摄影"), walk],
       purpose: "连续两天在湖边拍水面倒影",
       mode: "day",
       dayCount: 2,
       limits: [{ maxMinutes: 45 }],
     },
-    { primary: "两天分别拍不同的岸线", comparisons: [] },
+    { conflict: null, primary: "两天分别拍不同的岸线", comparisons: [], outline },
     draft,
     weekend,
     {
+      stress,
       checks: [
+        travel,
         {
           id: "photo",
           outcome: "fulfilled",
           evidence: weekend.arrangements.map(({ id }) => ({
             target: "arrangement-" + id,
-            quote: "拍倒影",
+            quote: "在岸边公共空间等船过",
           })),
         },
       ],
@@ -703,7 +738,11 @@ try {
   );
   const verifyPublication = await onlineCheck(run, cli, server.address().port);
   const undated = (
-    await run("main", "--prompt", "两天水边摄影，日期未定，每天最多45分钟，按天列出，不用再问。")
+    await run(
+      "main",
+      "--prompt",
+      "两天水边摄影，仅步行，日期未定，每天最多45分钟，按天列出，不用再问。",
+    )
   ).result.outcome;
   assert.equal(undated.value.data.status, "saved", JSON.stringify(undated.value));
   const days = JSON.parse(
@@ -720,17 +759,19 @@ try {
   );
   assert.equal(days.activities.length, 1);
   assert.equal(replies.length, 0);
-  assert.equal(requests.length, 87);
+  assert.equal(requests.length, 93);
   // The same place on two days does not make a reservation transferable.
   const evidence = "第二天已约湖边摄影课，上午9点入场";
   const requestsForTrip = [...indexed("两天水边摄影"), ...indexed(evidence, "class")];
   const booked = {
     ...both,
+    ...dayLocation,
     mode: "day",
     dayCount: 2,
     purpose: "第一天自行拍摄，第二天保留摄影课",
     needs: [
       ...intent("两天水边摄影"),
+      walk,
       { ...intent(evidence)[0], id: "class", task: "fixed", fixedId: "ticket" },
     ],
     fixed: [
@@ -753,22 +794,20 @@ try {
   replies.push(
     {
       requests: requestsForTrip,
-      summary: "保留摄影课",
-      scenes: [],
-      firstChoice: "湖岸",
-      tradeoff: "第二天预留上课时间",
     },
     { ...booked, fixed: [{ ...booked.fixed[0], day: 1 }] },
     booked,
-    { primary: "第一天自由拍摄，第二天跟老师练习", comparisons: [] },
+    { conflict: null, primary: "第一天自由拍摄，第二天跟老师练习", comparisons: [], outline },
     lesson,
     {
+      stress,
       checks: [
+        travel,
         {
           ...approved.checks[0],
           evidence: [
             ...approved.checks[0].evidence,
-            { target: "arrangement-pier", quote: "拍倒影" },
+            { target: "arrangement-pier", quote: "在岸边公共空间等船过" },
           ],
         },
         {
@@ -781,9 +820,10 @@ try {
     },
     unchanged,
   );
-  const corrected = (await run("main", "--prompt", "两天水边摄影，" + evidence)).result.outcome;
+  const corrected = (await run("main", "--prompt", "两天水边摄影，仅步行，" + evidence)).result
+    .outcome;
   assert.equal(corrected.value.data.status, "saved", JSON.stringify(corrected.value));
-  assert.match(requests[89], /第几天/);
+  assert.match(requests[95], /第几天/);
   const retained = JSON.parse(
     await readFile(corrected.files.find((f) => f.path.endsWith(".json")).path, "utf8"),
   );
@@ -793,9 +833,22 @@ try {
   assert.equal(retained.arrangements[1].entryTime, "09:00");
   assert.equal(retained.arrangements[1].booking.basis, "user");
   assert.equal(replies.length, 0);
-  assert.equal(requests.length, 94);
+  assert.equal(requests.length, 100);
+  await discovery({
+    run,
+    cli,
+    replies,
+    requests,
+    draft,
+    approved,
+    unchanged,
+    manage,
+    port: server.address().port,
+  });
   console.log(
-    "Verified three sample Runs, fourteen main Runs, preference controls and 94 scripted replies.",
+    "Verified three sample Runs, nineteen main Runs, preference controls and " +
+      requests.length +
+      " scripted replies.",
   );
 } finally {
   server.close();

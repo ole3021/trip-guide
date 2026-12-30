@@ -26,19 +26,25 @@ intloom run ./dist --entry main --work-dir . --file ./plans.md
 intloom run ./dist --entry main --work-dir . --file ./ideas.txt --prompt '保留已订项目，补几个下雨时的备选。'
 ```
 
+If you only want ideas, ask for a comparison. You can rule out the entire first set, explain why or change one decision while keeping the others. For example, “这些地方去过了。只考虑自驾，还是两天。” If two days would mean losing a key experience, Trip Guide can offer a shorter route and ask whether another day is possible. A clear comparison or a specific question can finish without an interview.
+
+When you have answered enough, enter `/stop` to request conditional advice with checks and next steps. The Run can collect up to six replies. It considers the last reply before deciding whether a guide is possible. A conditional answer stays local as Markdown. It cannot be published automatically or teach a new preference.
+
+A missing public fact can still be researched after you choose a direction. If an important condition remains unverified, a day-by-day answer can show a trial route, its time budget and what to do if the condition fails. When you see an unknown upper bound, allow for more time before making a commitment. The trial stays in Markdown. Only a full guide gives you a route to edit in the reader.
+
 Use UTF-8 files ending in `.txt`, `.md` or `.markdown`. Keep the prompt and notes together within 48,000 characters. Give a departure area only if it matters. Include dates and fixed entry windows when you know them. Ask for exact times where they help, or a simple list grouped by day or area. Even an untimed list has a suggested order you can ignore. Headings, reminders and the example are in Chinese.
 
-If the dates are open, ask for a route by day, for example “苏州玩两天，日期未定。第一天下午才到，第二天最多走半小时。” The headings use numbered days. Daily time and walking limits apply separately. Check the calendar and any performances when your dates are firm. You can still request a free list of independent ideas.
+If the dates are open, ask for a route by day, for example “苏州玩两天，日期未定。第一天下午才到，第二天最多走半小时。” The headings use numbered days. Daily time and walking limits apply separately. Say whether a limit covers the whole journey, including the return, or just time on site. Check the calendar and any performances when your dates are firm. You can still request a free list of independent ideas.
 
 When copying a reservation, keep the venue, date and entry time together. Include the year if you know it. Use a numbered day for an undated trip. For example, “第二天已预约摄影课，上午9点入场” keeps that time on day two. For a change to one of several bookings, name the affected activity again. Omit reservation codes and identity documents.
 
 The built-in web service uses Tavily when the Kernel starts with `TAVILY_API_KEY`. If it is running already, check `intloom runs --active` and restart the Kernel when idle. Keep the key in the startup environment and out of prompts, files and `--env`. Web access is optional.
 
-The planner decides when to search and which conditions need another lookup. It uses a shared allowance of 20 search and page requests. It can also skip research. When public information is missing, check the reminders in the guide or answer before relying on it. Extra tool rounds can increase model usage, especially with short sources.
+The planner decides when to search and which conditions need another lookup. It can use up to four search and page requests across all rounds of exploration, within a shared allowance of 20 for the Run. It can also skip research. When public information is missing, check the reminders in the guide or answer before relying on it. Extra tool rounds can increase model usage, especially with short sources.
 
 Leave out identities, booking numbers, credentials, private links and home addresses. The model receives the planning material, including file contents after basic filtering, a source index and selected page text on demand. The web provider receives search terms and page URLs. The local Run retains its history and source material. Automatic filtering cannot recognize every sensitive detail.
 
-Trip Guide keeps your constraints, preferences, choices, delegated decisions and open questions distinct. A separate reviewer checks the plan against your original request, actual replies and cited pages. A plan can be corrected once before review and revised once after review. A guide editor can then improve the wording. Changed text goes back for review, while the route, bookings and cited facts stay locked. Check the delivered files before sharing.
+Trip Guide keeps your constraints, preferences, choices, delegated decisions and open questions distinct. A separate reviewer checks the plan against your original request, actual replies and cited pages. A plan can be corrected once before review and revised once after review. A guide editor can then improve the wording. Changed text goes back for review, while the route, bookings and cited facts stay locked. If the editor cannot preserve those details, Trip Guide discards the edit and can save the independently approved original. Check the delivered files before sharing.
 
 ## Find places on a map
 
@@ -82,7 +88,7 @@ Use the following prompts with `--entry preferences`. Run `show` to see the avai
 | `disable` | Stop using and learning preferences. Keep the saved choices until cleared. |
 | `clear` | Erase all choices. The switch keeps its current setting. |
 
-The ten supported topics cover a relaxed pace, local dishes, exhibition guides, performance synopses, photography angles and five tea house decisions (quiet seats, longer stays, total cost, menus and song requests). Recognition uses a limited set of mostly Chinese expressions. Ambiguous replies can be missed or misread. Check `show` after a change. Use `/private` at the start of your prompt for a guaranteed skip, especially for another traveler. The offline example always skips.
+The ten supported topics cover a relaxed pace, local dishes, exhibition guides, performance synopses, photography angles and five tea house decisions (quiet seats, longer stays, total cost, menus and song requests). Recognition uses a limited set of mostly Chinese expressions. Ambiguous replies can be missed or misread. Check `show` after a change. Include `/private` in the prompt or any reply to skip learning and automatic publication. Use it from the start to avoid using saved preferences in earlier suggestions. A later opt-out cannot retract earlier requests. The offline example always skips.
 
 The local Loom Store is shared across working directories for the same local build path and data directory. It does not identify individual travelers. It retains choice codes, evidence categories, dates and short markers for duplicate and stale updates. A relevant public topic may reach the configured model and public search provider. Clearing choices affects future Runs. It cannot retract earlier provider requests, delete Run history or alter saved guides. On a shared computer, keep learning off or use separate data directories.
 
@@ -116,7 +122,7 @@ Keep your Intloom data directory private. Management credentials stay in the loc
 
 ## Read the result
 
-Open the result in `trip-guide-<run-id>/` under the working directory. If you only asked for a comparison or a specific answer, read **guide.md**. If every suggested activity depends on an unverified condition, the Run asks for more information. You can request a comparison instead. When a constraint rules out every workable plan, the same file explains why and what would have to change. These answers have no itinerary to load into a map.
+Open the result in `trip-guide-<run-id>/` under the working directory. If you only asked for a comparison or a specific answer, read **guide.md**. If a key condition remains unknown, you may get a conditional answer with the consequence, a check and an alternative. When a constraint rules out every workable plan, the same file explains why and what would have to change. These answers have no itinerary to load into a map.
 
 A full guide contains two files.
 
@@ -124,6 +130,8 @@ A full guide contains two files.
 - **guide.json** contains the same guide as a versioned static package for a reader or map. It leaves out research excerpts, reservation credentials and alternative full itineraries. Use a reader that supports guide format 3. Regenerate earlier guides before importing them into this reader.
 
 Open **guide.json** in [Trip Guide H5](https://github.com/ole3021/trip-guide-h5) to browse the activities and adjust your list. Keep the original file if you share your choices. A travel companion needs the same guide version to use a selection code. Changing the list leaves reservations and published times in place. A shared guide cannot transfer a ticket.
+
+For a day or area route, check the original departure, return or overnight stop and the transfer estimates in the group notes. An extra stop that only fits with time to spare starts unselected. H5 totals the activities you choose. After a change, check transfers, waiting time and the last ride again.
 
 Look for short labels such as 看展 (exhibition) or 品茶 (tea) beside each summary. Read the activity on its own for tips on taking part and deciding if it suits you. A visit can include separate times for suggested arrival, an announced performance and a personal booking. Check the dates on a program or ticket notice before relying on it.
 

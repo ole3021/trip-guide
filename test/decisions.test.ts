@@ -38,19 +38,25 @@ test("a single question presents independently selectable experiences without a 
     { ...dinner, decision: "unresolved", choice: options[1]! },
   ])!;
   assert.match(selected.context, /热闹排档[\s\S]*安静小馆/);
+  assert.doesNotMatch(selected.question, /可以组合/);
   assert.match(selected.context, /金色天际线[\s\S]*市井街巷/);
   assert.equal(question({ primary: "给出比较", comparisons: ["另一项"] }), undefined);
-  const decision = { ...trip, decide: { ...selected, answer: "第二套，但晚餐用第一套" } };
+  const decision = {
+    ...trip,
+    turns: [
+      { turnId: "turn-1", candidates: ["甲", "乙"], ...selected, answer: "第二套，但晚餐用第一套" },
+    ],
+  };
   const brief = { ...suzhou.brief, request: "guide" as const, fixed: [], needs: [photo, dinner] };
   assert.deepEqual(checkNeeds(brief, decision), []);
   const revised = {
     ...brief,
-    needs: [{ ...dinner, origin: "decide" as const, quote: "晚餐用第一套" }],
+    needs: [{ ...dinner, origin: "turn-1" as const, quote: "晚餐用第一套" }],
   };
   assert.match(checkNeeds(revised, decision, brief).join(), /photo/);
   assert.match(checkNeeds(revised, trip).join(), /依据/);
   const input = JSON.parse(auditInput(decision, { ...suzhou, brief }));
-  assert.deepEqual(input.trip.decide, decision.decide);
+  assert.deepEqual(input.trip.turns, decision.turns);
   assert.deepEqual(input.brief.needs, brief.needs);
   assert.equal(input.trip.requests, undefined);
   assert.ok(input.sources.every((p: { summary: string }) => p.summary && !("text" in p)));
@@ -217,7 +223,9 @@ test("one clarification does not silently settle the other choices or allow a la
   const current = {
     ...trip,
     requests,
-    clarify: { context: "区域", question: "从哪里出发", answer: "南京" },
+    turns: [
+      { turnId: "turn-1", candidates: [], context: "区域", question: "从哪里出发", answer: "南京" },
+    ],
   };
   const brief = { ...suzhou.brief, fixed: [], request: "guide" as const, needs: [photo, dinner] };
   const issues = checkNeeds(brief, current);
@@ -245,12 +253,18 @@ test("one clarification does not silently settle the other choices or allow a la
   assert.match(view.context, /1A · 湖边/);
   assert.match(view.context, /2B · 快餐/);
   assert.doesNotMatch(view.context, /山水/);
-  const reply = { ...current, decide: { ...view, answer: "拍湖边，晚餐自理" } };
+  const reply = {
+    ...current,
+    turns: [
+      ...current.turns,
+      { turnId: "turn-2", candidates: ["散步", "游船"], ...view, answer: "拍湖边，晚餐自理" },
+    ],
+  };
   const revised = {
     ...brief,
     needs: [
-      { ...photo, origin: "decide" as const, quote: "拍湖边" },
-      { ...need("dinner", "晚餐自理", "excluded"), origin: "decide" as const },
+      { ...photo, origin: "turn-2" as const, quote: "拍湖边" },
+      { ...need("dinner", "晚餐自理", "excluded"), origin: "turn-2" as const },
     ],
   };
   assert.deepEqual(checkNeeds(revised, reply, pending), []);
@@ -337,13 +351,14 @@ test("a requested fallback needs a distinct usable choice, not a second mandator
   const review = structuredClone(suzhou);
   const fallback = { ...need("backup", "另给一个备选", "alternative"), query: "查备选开放条件" };
   review.brief.needs = [photo, fallback];
-  assert.deepEqual(checkNeeds(
-    { ...review.brief, fixed: [] },
-    { ...trip, prompt: "想拍照，另给一个备选" },
-  ), []);
+  assert.deepEqual(
+    checkNeeds({ ...review.brief, fixed: [] }, { ...trip, prompt: "想拍照，另给一个备选" }),
+    [],
+  );
   assert.deepEqual(priorities(review.brief), [fallback.query]);
   const evidence = review.draft.arrangements.map((item) => ({
-    target: "arrangement-" + item.id, quote: item.idea,
+    target: "arrangement-" + item.id,
+    quote: item.idea,
   }));
   const report = auditSchema.parse({
     checks: [

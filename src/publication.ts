@@ -287,7 +287,7 @@ export async function automatic(
   file: string,
   version: string,
 ): Promise<Result | undefined> {
-  if (words.some((word) => /^\s*\/private\b/iu.test(word))) return;
+  if (words.some((word) => /\/private\b/iu.test(word))) return;
   try {
     const cfg = settings.optional().parse(await ctx.storage.get(configKey, shared));
     if (!cfg || cfg.enabledAt > ctx.startedAt) return;

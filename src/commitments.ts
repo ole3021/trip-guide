@@ -36,9 +36,9 @@ const booked =
 const required =
   /必须|务必|一定要|保留|不能错过|非去不可|专程|只为|想听的只有|必看|必去|不能换|不可替代|must|keep|required/iu;
 const negative =
-  /(?:没(?:有)?|不|别|并未|还未|未曾|尚未|从未|尚没|不曾|并非|不是|未|想|准备|打算|希望|计划)(?:已(?:经)?)?(?:预?[约订]|买|购票|預約)|(?:没(?:有)?|并未|尚未|不是|并非|未|不算)已|(?:预?[约订]|购票)(?:未成功|失败)|(?:不必|不用|不再|无需|不要|别|并非|不是|不)(?:保留|必须|一定|必去|必看)|(?:not|never|n't|un)(?:yet|already)?(?:booked|confirmed|reserved)/iu;
+  /(?:没(?:有)?|不|别|并未|还未|未曾|尚未|从未|尚没|不曾|并非|不是|未|想|准备|打算|希望|计划)(?:已(?:经)?)?(?:预?[约订]|买|购票|預約)|(?:没(?:有)?|并未|尚未|不是|并非|未|不算)(?:说|表示|确认)?(?:本人|我(?:们)?|自己)?已|(?:预?[约订]|购票)(?:未成功|失败)|(?:不必|不用|不再|无需|不要|别|并非|不是|不)(?:保留|必须|一定|必去|必看)|(?:not|never|n't|un)(?:yet|already)?(?:booked|confirmed|reserved)/iu;
 const hypothetical =
-  /假如|例如|比如|举例|如果|万一|是否|能否|可以.{0,4}吗|[?？]|whatif|forexample|suppose/iu;
+  /假如|假设|例如|比如|举例|如果|万一|是否|能否|可以.{0,4}吗|[?？]|whatif|forexample|suppose/iu;
 const other =
   /(?:替|帮|给|为)(?:朋友|同事|别人|他|她)|(?:朋友|同事|别人|其他人|邻居|客户|他|她)(?:自己|单独|个人|的)?(?:那边|说|告诉我)?(?:已|订|预|买|约|有票|会去|需要|必须|一定|保留)|(?:已订|已约|已预约)给(?:朋友|同事|别人|他|她)|(?:myfriend|he|she|they)(?:has|have|already)?(?:booked|reserved)|(?:booked|reserved)for(?:myfriend|them|someoneelse)/iu;
 const withdrawal =
@@ -136,7 +136,7 @@ function belongs(s: string, name: string, predicate = booked) {
       ? s.slice(at + name.length, verb.index)
       : s.slice(verb.index + verb[0].length, at);
   return !middle.replace(
-    /\s|第\d+天|周[日天一二三四五六]|上午|下午|中午|晚上|早上|今天|明天|后天|入场|入馆|[年月日号点分时半\d:./~～–—-]|的|在|了|好|妥|门?票|预[订约]|已经?|这次|参加|参观|去|看|听|项目|体验|安排|一下|the|visit|本人|我们|我|[《》「」()“”]|(?:for|at|the|tickets?|have|has|is|am|pm)/giu,
+    /\s|第\d+天|周[日天一二三四五六]|上午|下午|中午|晚上|早上|今天|明天|后天|当天|当日|同日|(?<=[\d点分半])(?:开始|开场)|入场|入馆|[年月日号点分时半\d:./~～–—-]|的|在|了|好|妥|门?票|预[订约]|已经?|这次|参加|参观|去|看|听|项目|体验|安排|一下|the|visit|本人|我们|我|[《》「」()“”]|(?:for|at|the|tickets?|have|has|is|am|pm)/giu,
     "",
   );
 }
@@ -191,7 +191,7 @@ export function checkCommitments(brief: Brief, statements: string[]) {
     const contextual =
       prior &&
       original.slice(prior.end, parts[index]!.start) === "," &&
-      /(?:比如|例如|假如|如果|举例|朋友的行程|别人的行程)$/u.test(prior.text);
+      /(?:比如|例如|假如|假设|如果|举例|朋友的行程|别人的行程)$/u.test(prior.text);
     const invalid =
       contextual ||
       negative.test(part) ||
@@ -245,6 +245,41 @@ export function checkCommitments(brief: Brief, statements: string[]) {
         statement += " " + parts[++last]!.text;
     }
     const effective = schedule(statement);
+    // "That day" can bind a date in the same sentence, or a single dated
+    // trip in the preceding material. Never inherit another activity's clock or actor.
+    if (
+      /当天|当日|同日/u.test(statement) &&
+      !effective.dates.length &&
+      !effective.ordinal &&
+      !effective.weekday
+    ) {
+      const prefix = original.slice(0, parts[first]?.start ?? 0);
+      const sentence = prefix.split(/[。!?;\n]/u).at(-1)!;
+      const local = schedule(sentence);
+      const reference =
+        local.dates.length || local.ordinal || local.weekday
+          ? sentence
+          : brief.dates.length === 1
+            ? prefix
+            : "";
+      const context = schedule(reference);
+      // "6月6日和7日" has two days even though just one includes a month.
+      const ambiguous = [
+        /(?<!\d)0?(\d{1,2})[日号](?!游|行程)/gu,
+        /第(\d+)天/gu,
+        /(?:周|星期)([日天一二三四五六])/gu,
+      ].some((pattern) => new Set(Array.from(reference.matchAll(pattern), (m) => m[1])).size > 1);
+      if (
+        ambiguous ||
+        !(context.dates.length || context.ordinal || context.weekday || brief.dayCount === 1)
+      ) {
+        issues.push(fixed.id + " 当天所指日期不明确，请给出对应日期或第几天");
+      } else {
+        effective.dates = context.dates;
+        effective.ordinal = context.ordinal ?? (brief.dayCount === 1 ? "第1天" : undefined);
+        effective.weekday = context.weekday;
+      }
+    }
     for (let i = last + 1; i < parts.length; i++) {
       const next = parts[i]!.text;
       if (hypothetical.test(next) || other.test(next)) continue;
@@ -326,7 +361,7 @@ export function checkCommitments(brief: Brief, statements: string[]) {
     )
       continue;
     if (/^(?:请)?保留已订(?:项目|事项)?$/u.test(text)) continue;
-    if (i && /(?:比如|例如|假如|如果|举例|朋友的行程|别人的行程)$/u.test(parts[i - 1]!.text))
+    if (i && /(?:比如|例如|假如|假设|如果|举例|朋友的行程|别人的行程)$/u.test(parts[i - 1]!.text))
       continue;
     const later = parts.slice(i + 1);
     if (
