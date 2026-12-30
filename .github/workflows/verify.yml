@@ -24,6 +24,8 @@ jobs:
     name: Merge checks
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      INTLOOM_SHA: 692f4aefaab77b32698954a06da404061b5299e2
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
       filename: ${{ steps.pack.outputs.filename }}
@@ -35,7 +37,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: ole3021/intloom
-          ref: 692f4aefaab77b32698954a06da404061b5299e2
+          ref: ${{ env.INTLOOM_SHA }}
           path: framework
           fetch-depth: 0
           persist-credentials: false
@@ -45,6 +47,9 @@ jobs:
         with: {bun-version-file: framework/package.json}
       - name: Prepare Intloom archives
         working-directory: framework
+        # Intloom verifies its own checkout. GITHUB_SHA belongs to Trip Guide.
+        env:
+          VERIFY_SHA: ${{ env.INTLOOM_SHA }}
         run: |
           bun install --frozen-lockfile
           INTLOOM_ARCHIVES_DIR="$RUNNER_TEMP/archives" bun run release:prepare --allow-pending --pack-only
