@@ -426,3 +426,59 @@ test("a full rendered gate excerpt counts, and private labels stay out of every 
     assert.ok(rules(test).includes("public_text"));
   }
 });
+
+test("totals for one mode span breaks and exclude forced waits and unrelated activities", () => {
+  const r = fixture();
+  const t = time(r);
+  t.steps[0]!.category = "transit";
+  t.steps[2]!.category = "transit";
+  t.steps[1]!.category = "activity";
+  const { lines, metrics } = evaluateTiming(r.brief, t);
+  assert.equal(metrics.lower, 120);
+  const sums = "分项试算（已计入全程） · 乘车船等交通 70 分钟 · 活动 30 分钟";
+  assert.ok(lines.includes(sums));
+  assert.ok(auditInput({ prompt: r.words![0]!, notes: [], today: "2027-02-01" }, r).includes(sums));
+  assert.equal(lines.filter((l) => l.startsWith("- ") && l.includes(" · 乘车船等交通")).length, 2);
+});
+
+test("one open duration does not turn another category into an unbounded estimate", () => {
+  const r = conditional();
+  r.brief.limits = [];
+  const t = time(r);
+  t.steps = [
+    { label: "骑往渡口", category: "cycling", basis: "estimate", minMinutes: 15, maxMinutes: 25 },
+    { label: "等船", category: "waiting", basis: "unknown", minMinutes: 5, maxMinutes: null },
+    { label: "乘船", basis: "given", minMinutes: 35, maxMinutes: 35 },
+    { label: "等候取车", category: "waiting", basis: "estimate", minMinutes: 10, maxMinutes: 20 },
+    { label: "骑到集合点", category: "cycling", basis: "estimate", minMinutes: 20, maxMinutes: 25 },
+  ];
+  const { lines, metrics } = evaluateTiming(r.brief, t);
+  assert.equal(metrics.lower, 85);
+  assert.equal(metrics.upper, null);
+  assert.match(lines.join("\n"), /骑行 35–50 分钟 · 单列等候 下限 15 分钟，上限待核/);
+  assert.deepEqual(rules(r), []);
+  assert.equal(
+    decisionSchema.safeParse({
+      ...r.draft,
+      options: [
+        { ...r.draft.options[0], timing: { ...t, steps: [{ ...t.steps[0], category: "custom" }] } },
+      ],
+    }).success,
+    false,
+  );
+});
+
+test("one compound input does not establish two independent durations", () => {
+  for (const phrase of ["1小时15分钟", "1 hour and 15 minutes", "１小时１５分"]) {
+    const r = conditional();
+    r.words = ["只能坐船，航行" + phrase];
+    r.brief.limits = [];
+    const leg = { label: "出海", basis: "given" as const, minMinutes: 75, maxMinutes: 75 };
+    time(r).steps = [leg];
+    assert.deepEqual(rules(r), []);
+    for (const fragment of [15, 60]) {
+      leg.minMinutes = leg.maxMinutes = fragment;
+      assert.ok(rules(r).includes("decision_timing"));
+    }
+  }
+});

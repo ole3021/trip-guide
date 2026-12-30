@@ -22,6 +22,32 @@ export function gateLines(timing?: Input<Timing>) {
   return gate ? ["采用前核对 · " + gate.check, "条件不符 · " + gate.fallback] : [];
 }
 
+const categories = {
+  driving: "纯驾驶",
+  walking: "步行",
+  cycling: "骑行",
+  transit: "乘车船等交通",
+  activity: "活动",
+  rest: "餐休",
+  waiting: "单列等候",
+  buffer: "预留缓冲",
+};
+
+// Add only explicit durations. Forced waits before a service belong to the
+// elapsed chain, never to the mode of travel that follows them.
+function categoryDurations({ steps }: Input<Timing>) {
+  const totals = new Map<keyof typeof categories, { min: number; max: number | null }>();
+  for (const { category, minMinutes, maxMinutes } of steps) {
+    if (!category) continue;
+    const previous = totals.get(category) ?? { min: 0, max: 0 };
+    totals.set(category, {
+      min: previous.min + minMinutes,
+      max: previous.max === null || maxMinutes === null ? null : previous.max + maxMinutes,
+    });
+  }
+  return totals;
+}
+
 // Even without clocks, consecutive events give a measurable feasibility test.
 // A bounded subtotal is never presented as a bound on an unverified wait.
 function eventBudgets({ steps, from, to }: Input<Timing>) {
@@ -201,6 +227,11 @@ export function evaluateTiming(brief: Input<Brief>, timing: Input<Timing>) {
       " · 全程用时 " +
       duration(lower, upper),
   );
+  const subtotals = Array.from(
+    categoryDurations(timing),
+    ([category, { min, max }]) => categories[category] + " " + duration(min, max),
+  );
+  if (subtotals.length) lines.push("分项试算（已计入全程） · " + subtotals.join(" · "));
   if (start !== undefined) lines.push("从 " + at(origin) + " 起算");
   if (firstIssue) {
     const s = steps[Number(firstIssue.id) - 1]!;
@@ -218,6 +249,7 @@ export function evaluateTiming(brief: Input<Brief>, timing: Input<Timing>) {
     const value = (lo: number, hi: number | null) =>
       at(lo) + (hi === null ? "起" : hi === lo ? "" : " 至 " + at(hi));
     const parts = [s.label, basis[s.basis] + " " + duration(s.minMinutes, s.maxMinutes)];
+    if (s.category) parts.push(categories[s.category]);
     if (seg.earliestStart) parts.push("不早于 " + at(seg.earliestStart));
     if (seg.latestStart !== undefined) parts.push("最晚开始 " + at(seg.latestStart));
     if (r.earliestWaitMinutes || r.waitMinutes)
@@ -256,7 +288,7 @@ export function timingLines(brief: Input<Brief>, timing?: Input<Timing>) {
 export type DecisionMetrics = ReturnType<typeof evaluateTiming>["metrics"] & { option: number };
 
 function supports(text: string, step: Step) {
-  const normalized = clockText(text);
+  const normalized = clockText(text.normalize("NFKC"));
   // Finishing a fixed-duration appointment at its derived end is arithmetic,
   // not a second, separately published closing time.
   const derivedEnd =
@@ -269,37 +301,114 @@ function supports(text: string, step: Step) {
   if (clocks.some((t) => t && !normalized.includes(t))) return false;
   const values = new Set<number>();
   const durations = normalized.replace(/\d{1,2}:\d{2}分?/gu, " ");
-  for (const [, lo, hi, unit] of durations.matchAll(
-    /(\d+(?:\.\d+)?)\s*(?:[-–—~～至到]\s*(\d+(?:\.\d+)?)\s*)?(小时|分钟|分(?!钟)|hours?\b|minutes?\b|mins?\b)/giu,
-  )) {
-    const rate = /小时|hour/iu.test(unit!) ? 60 : 1;
-    values.add(Number(lo) * rate);
-    if (hi) values.add(Number(hi) * rate);
+  for (const match of durations.matchAll(gateAmounts)) {
+    const [, start, end] = match;
+    if (/[-−]\s*$/u.test(durations.slice(0, match.index))) continue;
+    const hi = gateMinutes(end!);
+    const lo = start ? gateMinutes(start, /^\d+(?:\.\d+)?$/u.test(start) ? end : start) : hi;
+    if (lo <= hi) {
+      values.add(lo);
+      values.add(hi);
+    }
   }
   return [step.minMinutes, step.maxMinutes].every((n) => !n || values.has(n));
 }
 
-// A check can refer to a segment, or to a contiguous part of the same chain.
-// Verify its magnitude. The separate review must still verify which endpoints
-// the words describe and whether extra waiting is accounted for.
+// Read a compound duration as one value. For "25–40 minutes" the first
+// quantity inherits the unit, not the numeric value, of the second.
+const quantity = String.raw`\d+(?:\.\d+)?`;
+const minuteUnit = String.raw`(?:分钟|分(?!钟)|minutes?\b|mins?\b)`;
+const gateDuration = String.raw`${quantity}\s*(?:(?:小时|hours?\b)(?:\s*(?:and\s+)?${quantity}\s*${minuteUnit})?|${minuteUnit})`;
+const gateAmounts = new RegExp(
+  String.raw`(?:(${gateDuration}|${quantity})\s*(?:[-–—~至到]|\bto\b)\s*)?(${gateDuration})`,
+  "giu",
+);
+
+function gateMinutes(part: string, unit = part) {
+  const [n, m] = part.match(/\d+(?:\.\d+)?/gu)!.map(Number);
+  if (m !== undefined && (!Number.isInteger(n) || !Number.isInteger(m) || m >= 60)) return NaN;
+  return n! * (/小时|hour/iu.test(unit) ? 60 : 1) + (m ?? 0);
+}
+
+// Support a segment, a contiguous budget or a category subtotal. The reviewer
+// still checks the named endpoints. An open wait can contribute its minimum
+// to a lower bound or a subtotal that explicitly leaves extra waiting out.
 export function supportedGate(t: Input<Timing>) {
   if (!t.gate) return true;
-  const text = t.gate.check + "。" + t.gate.fallback;
-  if (/\d{1,2}[:：]\d{2}/u.test(text)) return false;
+  const text = (t.gate.check + "。" + t.gate.fallback).normalize("NFKC");
+  if (/\d{1,2}:\d{2}/u.test(clockText(text))) return false;
   const amounts = new Set<number>();
+  const ranges = new Set<string>();
+  const lower = new Set<number>();
+  const base = new Set<number>();
+  const baseRanges = new Set<string>();
+  function record(lo: number, hi: number, open: boolean) {
+    if (open) {
+      lower.add(lo);
+      base.add(hi);
+      baseRanges.add(lo + ":" + hi);
+    } else {
+      amounts.add(lo);
+      amounts.add(hi);
+      ranges.add(lo + ":" + hi);
+    }
+  }
   for (let i = 0; i < t.steps.length; i++) {
     let lo = 0,
-      hi = 0;
+      hi = 0,
+      open = false;
     for (const s of t.steps.slice(i)) {
       lo += s.minMinutes;
       hi += s.maxMinutes ?? s.minMinutes;
-      amounts.add(lo);
-      amounts.add(hi);
+      open ||= s.maxMinutes === null;
+      record(lo, hi, open);
     }
   }
-  return Array.from(text.matchAll(/(\d+(?:\.\d+)?)\s*(小时|分钟|hours?\b|minutes?\b)/giu)).every(
-    ([, n, unit]) => amounts.has(Number(n) * (/小时|hour/iu.test(unit!) ? 60 : 1)),
-  );
+  const unbounded = ["全程", "全天", "总耗时", "in total"];
+  const openChain = t.steps.some((s) => s.maxMinutes === null);
+  for (const [category, { min, max }] of categoryDurations(t)) {
+    if (max === null) {
+      lower.add(min);
+      unbounded.push(categories[category]);
+    } else record(min, max, false);
+  }
+  const sentences = text.split(/[。！!?？\n]/u);
+  for (const [i, sentence] of sentences.entries()) {
+    const separate =
+      /另计|另加|另扣|另留|不含|之外|无额外等待|excluding|in addition to/iu.test(sentence) ||
+      (/倒推|倒扣/u.test(sentence) &&
+        /扣除[^。]{0,20}额外(?:等待|候乘|排队)/u.test(sentence + "。" + (sentences[i + 1] ?? "")));
+    for (const match of sentence.matchAll(gateAmounts)) {
+      const [, start, end] = match;
+      const before = sentence
+        .slice(0, match.index)
+        .split(/[，,；;]/u)
+        .at(-1)!;
+      const minimum = /下限|至少|不少于|不低于|minimum|at least/iu.test(before);
+      const upper = /最多|上限|至多|不超过|maximum|at most/iu.test(before);
+      if (/[-−]\s*$/u.test(before)) return false;
+      if (
+        openChain &&
+        (upper || (!minimum && !separate)) &&
+        unbounded.some((name) => before.includes(name))
+      )
+        return false;
+      const supported = (n: number) =>
+        amounts.has(n) ||
+        (!upper && ((minimum && lower.has(n)) || (separate && (lower.has(n) || base.has(n)))));
+      const hi = gateMinutes(end!);
+      if (!supported(hi)) return false;
+      if (!start) continue;
+      const lo = gateMinutes(start, /^\d+(?:\.\d+)?$/u.test(start) ? end : start);
+      if (lo > hi || !supported(lo)) return false;
+      // "10–40 minutes after sunset" describes two offsets, not the
+      // lower and upper duration of a single activity.
+      if (/(?:前|后|before|after)\s*$/iu.test(before)) continue;
+      const key = lo + ":" + hi;
+      if (!ranges.has(key) && !(separate && !upper && baseRanges.has(key))) return false;
+    }
+  }
+  return true;
 }
 
 export function decisionTimings(

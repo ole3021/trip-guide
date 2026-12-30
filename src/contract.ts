@@ -376,6 +376,19 @@ export const timingSchema = z.strictObject({
     .array(
       z.strictObject({
         label: text.describe("动作和地点。不填时长或计算结果"),
+        category: z
+          .enum([
+            "driving",
+            "walking",
+            "cycling",
+            "transit",
+            "activity",
+            "rest",
+            "waiting",
+            "buffer",
+          ])
+          .optional()
+          .describe("需单独核算的项目。所有同类段用同一类别，含义不同的动作分段"),
         basis: z
           .enum(["given", "estimate", "source", "unknown"])
           .describe("题设、估算、引用原文、未知"),
