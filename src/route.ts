@@ -1,4 +1,4 @@
-import { categories, categorySummary } from "./budgets.ts";
+import { categories, categorySummary, duration } from "./budgets.ts";
 import type { WorkflowView } from "@intloom/loom-sdk";
 import type { z } from "zod";
 import type { Brief, Draft, Page, Review, Route, outlineSchema } from "./contract.ts";
@@ -12,7 +12,7 @@ import {
 } from "./evidence.ts";
 import { reporter, type Finding } from "./findings.ts";
 import { privateLabel } from "./public.ts";
-import { minutes } from "./schedule.ts";
+import { minutes, type RouteBudget } from "./schedule.ts";
 
 type Input<T> = WorkflowView<T, {}>["input"];
 
@@ -90,7 +90,44 @@ export function routeFacts(draft: Input<Draft>) {
   return facts;
 }
 
-export function routeAdvice(route: Input<Route>, draft: Input<Draft>) {
+// Keep the original order of every leg, including multiple legs before one
+// stop. Only the selected visits take time here. Walking and transferMinutes
+// describe time already in the chain, not additional segments.
+function routeSteps(route: Input<Route>, draft: Input<Draft>) {
+  const group = draft.groups.find((g) => g.id === route.groupId);
+  if (!group || group.unordered) return;
+  type Stop = { id: string; stop: string; last: boolean };
+  const steps: (Input<Route>["legs"][number] | Stop)[] = [];
+  let cursor = 0;
+  for (const [index, id] of group.selected.entries()) {
+    const visit = draft.arrangements.find((a) => a.id === id);
+    const activity = draft.activities.find((a) => a.id === visit?.activityId);
+    if (!visit || !activity) return;
+    while (route.legs[cursor]?.before === id) steps.push(route.legs[cursor++]!);
+    // Match the occupied interval in schedule.ts. Admission windows are
+    // constraints, never a visit duration or an appointment we may invent.
+    const slot = visit.suggested ?? visit.session;
+    const span = slot ? minutes(slot.end) - minutes(slot.start) : visit.durationMinutes;
+    if (span <= 0) return;
+    const time = slot
+      ? (visit.suggested ? "建议 " : "公告场次 ") + slot.start + "–" + slot.end + "，"
+      : "";
+    const core = route.core?.includes(id) ? "（核心）" : "";
+    steps.push({
+      id,
+      stop: `第 ${index + 1} 站 · ${activity.name}${core}，${time}预留 ${span} 分钟。`,
+      last: index === group.selected.length - 1,
+    });
+  }
+  const tail = route.legs.slice(cursor);
+  // Invalid drafts still pass through projection for diagnostics. Do not
+  // silently sort an unbound leg or turn a missing exit into a zero-cost one.
+  if (tail.some((leg) => leg.before) || Boolean(tail.length) === Boolean(route.endAtLastStop)) return;
+  if (route.legs.some((leg) => leg.minMinutes > leg.maxMinutes)) return;
+  return steps.concat(tail);
+}
+
+export function routeAdvice(route: Input<Route>, draft: Input<Draft>, budget?: RouteBudget) {
   const lines = [
     "原路线 " + route.start + " → " + route.end + "。调整活动后需重新核对交通和时间。",
   ];
@@ -100,10 +137,30 @@ export function routeAdvice(route: Input<Route>, draft: Input<Draft>) {
     lines.push("首班前到达须等候。能推迟出发时可减少等候，提前结束上一项不能让首班提前。");
   function activityName(id: string) {
     const key = draft.arrangements.find((a) => a.id === id)?.activityId;
-    return draft.activities.find((a) => a.id === key)?.name;
+    return draft.activities.find((a) => a.id === key)?.name ?? "待核对的安排";
   }
-  for (const leg of route.legs) {
-    const range = (leg.minMinutes === leg.maxMinutes ? "" : leg.minMinutes + "–") + leg.maxMinutes;
+  const steps = routeSteps(route, draft);
+  if (steps?.length && budget) {
+    const { min, max, waiting } = budget;
+    // In a multi-area route a quicker approach may shift a wait to the
+    // following group. Never print a reversed range for a single section.
+    const total = min > max ? "按各段上限试算 " + max + " 分钟" : duration(min, max);
+    lines.push(
+      "分段预算合计 " + total + "。后续预留按各段上限和时段限制试算，" +
+        (waiting > 0 ? "本段含必要等候 " + waiting + " 分钟，" : "") +
+        "未列出的等候另计。",
+    );
+  }
+  for (const leg of steps ?? route.legs) {
+    if ("stop" in leg) {
+      const remaining = budget?.remaining.get(leg.id);
+      let next = "";
+      if (leg.last && route.endAtLastStop) next = "本段到此结束。";
+      else if (remaining && remaining > 0)
+        next = (leg.last ? "离场至" : "结束后至") + route.end + "还需预留 " + remaining + " 分钟。";
+      lines.push(leg.stop + next);
+      continue;
+    }
     const basis = leg.basis === "unknown" ? "条件待核，暂留" : "预计";
     const anchor = leg.before ? activityName(leg.before) + "前，" : "";
     const note = [
@@ -124,8 +181,8 @@ export function routeAdvice(route: Input<Route>, draft: Input<Draft>) {
         " " +
         basis +
         " " +
-        range +
-        " 分钟，" +
+        duration(leg.minMinutes, leg.maxMinutes) +
+        "，" +
         note +
         (/[。！.？?]$/u.test(note) ? "" : "。"),
     );

@@ -6,6 +6,15 @@ type Window = NonNullable<Arrangement["session"]>;
 
 export type Admission = { hours?: Window; last?: string };
 
+// Internal projection only. Never expose the traveler's clock constraints
+// or add checkpoints to the validation report or the reader schema.
+export type RouteBudget = {
+  min: number;
+  max: number;
+  waiting: number;
+  remaining: Map<string, number>;
+};
+
 export type RouteTotals = {
   groupId: string;
   durationMinutes: number;
@@ -32,6 +41,7 @@ export function itinerary(
   arrangements: Map<string, Arrangement>,
   totals?: RouteTotals[],
   routes?: Route[],
+  budgets?: Map<string, RouteBudget>,
 ) {
   const areas = new Map(guide.places.map((place) => [place.id, place.area]));
   const areaFor = new Map(guide.activities.map((a) => [a.id, a.placeId && areas.get(a.placeId)]));
@@ -203,6 +213,10 @@ export function itinerary(
       let approach = 0;
       let approachWait = 0;
       let approachWalking = 0;
+      const stops =
+        budgets && route && !variant && !replace
+          ? new Map<string, { end: number; active: number }>()
+          : undefined;
       function travel(parts: Route["legs"]) {
         // Consecutive legs share a clock. The same earliest-start gate applies
         // to the primary, minimum, reduced and substitution simulations.
@@ -310,6 +324,7 @@ export function itinerary(
         latestDeparture = Math.min(latestDeparture, latestStart - active);
         active += finish - start;
         end = finish;
+        stops?.set(id, { end, active });
         walking += a.walkingMinutes;
         previous = a.id;
         transfers += inbound;
@@ -356,6 +371,7 @@ export function itinerary(
       }
       return {
         duration,
+        stops,
         onsite,
         localWalking,
         walking: walking + exitWalking,
@@ -410,6 +426,24 @@ export function itinerary(
     }
     if (!free) {
       const lower = route && simulate(undefined, undefined, "minimum", minimum);
+      if (budgets && primary.stops && lower) {
+        const { end, active, elapsed } = primary.progress;
+        // The forward pass starts as early as possible. Postponing the
+        // origin to absorb avoidable waits shifts each stop until its
+        // original clock gate takes over. Fixed appointments stay put.
+        const departure = end - elapsed;
+        const remaining = new Map<string, number>();
+        for (const [id, stop] of primary.stops) {
+          const finish = Math.max(stop.end, departure + stop.active);
+          remaining.set(id, end - finish);
+        }
+        budgets.set(group.id, {
+          min: lower.duration,
+          max: primary.duration,
+          waiting: primary.duration - (active - (progress?.active ?? 0)),
+          remaining,
+        });
+      }
       totals?.push({
         groupId: group.id,
         durationMinutes: primary.duration,

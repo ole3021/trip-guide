@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { auditInput, auditIssues, type Audit } from "../src/audit.ts";
 import { decisionSchema, type EditorialReview, type Decision } from "../src/contract.ts";
-import { evaluateTiming } from "../src/decision-timing.ts";
+import { evaluateTiming, optionTiming } from "../src/decision-timing.ts";
+import { deliver } from "../src/deliver.ts";
 import { validationReport } from "../src/validation.ts";
 import { documentFindings } from "../src/validate.ts";
 import { suzhou } from "./fixtures/suzhou.ts";
@@ -365,11 +366,184 @@ test("variable events retain a subtotal between consecutive starts without inven
   assert.equal(metrics.upper, null);
   assert.match(lines.join("\n"), /领取开始 → 开课 · 分段预算 30–40 分钟，另加待核/);
   assert.match(lines.join("\n"), /开课 → 西码头 · 分段预算 55–60 分钟/);
+  assert.deepEqual(
+    lines.filter((line) => line.includes(" · 依次 ")).map((line) => line.split(" · 依次 ")[1]),
+    ["从住处步行", "取材料 → 等待交接（核实实际用时） → 搬运", "制作 → 回住处"],
+  );
   assert.doesNotMatch(lines.join("\n"), /\d\d:\d\d/);
   t.gate!.check = "搬运与领料只需27分钟";
   assert.ok(rules(r).includes("timing_prose"));
   t.steps[2]!.anchor = "订单编号 1234";
   assert.ok(rules(r).includes("public_text"));
+});
+
+test("the review and delivered answer retain every step after the last event, including open waits", async () => {
+  const r = conditional();
+  r.brief.limits = [];
+  const t = time(r);
+  t.steps = [
+    {
+      label: "参观",
+      anchor: "入场",
+      category: "activity",
+      basis: "estimate",
+      minMinutes: 30,
+      maxMinutes: 45,
+    },
+    { label: "领取寄存物", basis: "unknown", minMinutes: 5, maxMinutes: null },
+    { label: "步行到渡口", basis: "estimate", minMinutes: 6, maxMinutes: 12 },
+    { label: "候船", basis: "unknown", minMinutes: 0, maxMinutes: null },
+    { label: "乘船", basis: "estimate", minMinutes: 20, maxMinutes: 25 },
+  ];
+  const { lines, metrics } = optionTiming(r.brief, r.draft, 0)!;
+  assert.equal(metrics.upper, null);
+  assert.match(lines.join("\n"), /入场 → 西码头 · 分段预算 61–87 分钟，另加待核/);
+  assert.match(
+    lines.join("\n"),
+    /依次 参观 → 领取寄存物（核实实际用时） → 步行到渡口 → 候船（核实实际用时） → 乘船/,
+  );
+  assert.ok(lines.includes("参观结束 → 西码头 · 后续全部环节 下限 31 分钟，上限待核"));
+  const { reader } = JSON.parse(
+    auditInput({ prompt: r.words![0]!, notes: [], today: "2027-02-01" }, r),
+  );
+  assert.deepEqual(reader.options[0].calculation, lines);
+  let markdown = "";
+  const result = await deliver(r, {
+    runId: "decision",
+    signal: new AbortController().signal,
+    fs: {
+      stat: async () => null,
+      read: async () => assert.fail("unexpected read"),
+      async write({ content }) {
+        markdown = content;
+      },
+    },
+  });
+  assert.equal(result.data.status, "saved");
+  assert.ok(markdown.includes(lines.join("\n\n")));
+});
+
+function waitForReturn() {
+  const r = conditional();
+  r.brief.limits = [];
+  r.words = ["08:00 到，手工课用时30分钟，回程渡船10:00开始运营，乘船35分钟。"];
+  const t = time(r);
+  t.start = "08:00";
+  t.steps = [
+    {
+      label: "手工课",
+      anchor: "开课",
+      category: "activity",
+      basis: "given",
+      minMinutes: 30,
+      maxMinutes: 30,
+    },
+    { label: "乘船回程", basis: "given", notBefore: "10:00", minMinutes: 35, maxMinutes: 35 },
+  ];
+  return r;
+}
+
+test("the return after the last activity includes waiting for the first service", () => {
+  const r = waitForReturn();
+  assert.equal(validationReport(r).ok, true);
+  const { lines, metrics } = optionTiming(r.brief, r.draft, 0)!;
+  assert.equal(metrics.lower, 155);
+  assert.equal(metrics.upper, 155);
+  assert.match(lines.join("\n"), /开课 → 西码头 · 分段预算 155 分钟（含另等）/);
+  assert.match(lines.join("\n"), /乘船回程前另等 90 分钟/);
+  assert.ok(lines.includes("手工课结束 → 西码头 · 后续全部环节 125 分钟（含另等）"));
+
+  // An anchor is the start of the next step. Only the wait belongs to this interval.
+  time(r).steps[1]!.anchor = "登船";
+  const anchored = optionTiming(r.brief, r.draft, 0)!;
+  assert.match(anchored.lines.join("\n"), /开课 → 登船 · 分段预算 120 分钟（含另等）/);
+  assert.ok(anchored.lines.includes("手工课结束 → 登船 · 后续全部环节 90 分钟（含另等）"));
+  assert.ok(anchored.lines.includes("登船 → 西码头 · 分段预算 35 分钟 · 依次 乘船回程"));
+});
+
+test("later arrivals absorb the wait instead of adding its maximum to the slowest return", () => {
+  const r = waitForReturn();
+  const t = time(r);
+  const activity = t.steps[0]!;
+  activity.basis = "estimate";
+  activity.maxMinutes = 60;
+  const approach = { label: "到渡口", basis: "estimate" as const, minMinutes: 10, maxMinutes: 45 };
+  t.steps.splice(1, 0, approach);
+  const trial = () => evaluateTiming(r.brief, t).lines.join("\n");
+  assert.match(trial(), /手工课结束 → 西码头 · 后续全部环节 95–125 分钟（含另等）/);
+  assert.match(trial(), /开课 → 西码头 · 分段预算 155 分钟（含另等）/);
+  activity.basis = "unknown";
+  activity.maxMinutes = null;
+  assert.match(trial(), /手工课结束 → 西码头 · 后续全部环节 45–125 分钟（含另等）/);
+  activity.basis = "estimate";
+  activity.maxMinutes = 60;
+  t.steps[1] = { ...approach, basis: "unknown", maxMinutes: null };
+  assert.match(trial(), /手工课结束 → 西码头 · 后续全部环节 下限 95 分钟，上限待核/);
+  assert.match(trial(), /开课 → 西码头 · 分段预算 下限 155 分钟，上限待核/);
+});
+
+test("each opening wait belongs to the approach, even when several windows interact", () => {
+  const r = waitForReturn();
+  const t = time(r);
+  t.steps[0]!.notBefore = "08:30";
+  t.steps[1]!.anchor = "登船";
+  t.steps.unshift({
+    label: "乘车",
+    basis: "given",
+    notBefore: "08:05",
+    minMinutes: 10,
+    maxMinutes: 50,
+  });
+  r.words!.push("08:05 起可乘车，用时10至50分钟。手工课最早08:30开始。");
+  assert.equal(validationReport(r).ok, true);
+  const { lines, metrics } = evaluateTiming(r.brief, t);
+  assert.equal(metrics.lower, 155);
+  assert.equal(metrics.upper, 155);
+  const text = lines.join("\n");
+  assert.match(text, /西码头 → 开课 · 分段预算 30–55 分钟（含另等）/);
+  assert.match(text, /开课 → 登船 · 分段预算 65–90 分钟（含另等）/);
+  assert.match(text, /手工课结束 → 登船 · 后续全部环节 35–60 分钟（含另等）/);
+});
+
+test("an opening wait is shown before the event without padding the next activity or return", () => {
+  const r = conditional();
+  const t = time(r);
+  t.steps[0]!.notBefore = "08:10";
+  t.steps[1]!.anchor = "开课";
+  t.steps[1]!.category = "activity";
+  const { lines, metrics } = evaluateTiming(r.brief, t);
+  assert.equal(metrics.lower, 115);
+  assert.ok(
+    lines.includes("西码头 → 开课 · 分段预算 50 分钟（含另等） · 依次 首班渡船 → 手工课前另等 15 分钟"),
+  );
+  assert.ok(lines.includes("开课 → 西码头 · 分段预算 65 分钟 · 依次 手工课 → 乘船回程"));
+  assert.ok(lines.includes("手工课结束 → 西码头 · 后续全部环节 35 分钟"));
+  t.steps[0]!.notBefore = "08:30";
+  t.steps[0]!.anchor = "首航";
+  const anchored = evaluateTiming(r.brief, t);
+  assert.ok(anchored.lines.includes("西码头 → 首航 · 另等 20 分钟"));
+  assert.ok(anchored.lines.includes("首航 → 开课 · 分段预算 35 分钟 · 依次 首班渡船"));
+});
+
+test("a wait between activities affects only the cutoffs that still include it", () => {
+  const r = conditional();
+  r.brief.limits = [];
+  const t = time(r);
+  const activity = { category: "activity", basis: "estimate", minMinutes: 8, maxMinutes: 12 } as const;
+  t.steps = [
+    { ...activity, label: "选材", anchor: "领料" },
+    { label: "等候工具", basis: "unknown", minMinutes: 2, maxMinutes: null },
+    { ...activity, label: "组装" },
+    { label: "回程", basis: "estimate", minMinutes: 15, maxMinutes: 20 },
+  ];
+  const { lines } = evaluateTiming(r.brief, t);
+  assert.deepEqual(
+    lines.filter((line) => line.includes("后续全部环节")),
+    [
+      "选材结束 → 西码头 · 后续全部环节 下限 25 分钟，上限待核",
+      "组装结束 → 西码头 · 后续全部环节 15–20 分钟",
+    ],
+  );
 });
 
 test("a genuine wait is absorbed by a flexible departure, never a fixed one", () => {

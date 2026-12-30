@@ -1,8 +1,8 @@
-import { finding, indexById, reasons, reporter } from "./findings.ts";
+import { finding, indexById, reasons, reporter, type Finding } from "./findings.ts";
 import type { Brief, Guide, Route } from "./contract.ts";
 import { applies, closingEntry } from "./evidence.ts";
 import { publicSource, publicTextIssues } from "./public.ts";
-import { itinerary, minutes, type Admission, type RouteTotals } from "./schedule.ts";
+import { itinerary, minutes, type Admission, type RouteBudget, type RouteTotals } from "./schedule.ts";
 
 // The reader can replay the same route checks without the traveler's private limits.
 export function readerIssues(guide: Omit<Guide, "version">, limits: Brief["limits"] = []) {
@@ -14,8 +14,9 @@ export function readerFindings(
   limits: Brief["limits"],
   totals?: RouteTotals[],
   routes?: Route[],
+  projectBudgets?: (budgets: Map<string, RouteBudget>) => void,
 ) {
-  const issues = publicTextIssues(guide).map((reason) => finding("public_text", reason, ["guide"]));
+  const issues: Finding[] = [];
   const issue = reporter(issues);
   const sources = indexById(guide.sources, "来源", issues);
   const places = indexById(guide.places, "地点", issues);
@@ -197,7 +198,14 @@ export function readerFindings(
       }
     }
   }
-  issues.push(...itinerary(guide, limits, admission, arrangements, totals, routes));
+  const budgets = projectBudgets && new Map<string, RouteBudget>();
+  issues.push(...itinerary(guide, limits, admission, arrangements, totals, routes, budgets));
+  if (budgets) projectBudgets?.(budgets);
+  // Check the finished public copy, including any route advice generated
+  // from this pass. A standalone reader never requests a projection.
+  issues.unshift(
+    ...publicTextIssues(guide).map((reason) => finding("public_text", reason, ["guide"])),
+  );
   if (used.size !== arrangements.size)
     issue(
       "unassigned_arrangement",

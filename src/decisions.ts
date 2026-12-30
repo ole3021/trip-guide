@@ -236,6 +236,21 @@ function numberedLimits({ limits, dates, dayCount }: Brief) {
   );
 }
 
+// An unchanged need is a reference to one confirmed snapshot. Only the
+// interpreter can propose changes, and the normal turn and quote checks
+// still apply after expansion. Never search past a rejected revision.
+export function expandNeeds(updates: readonly (Need | string)[], previous?: Brief) {
+  const prior = new Map(previous?.needs?.map((n) => [n.id, n]));
+  const needs: Need[] = [];
+  const issues: string[] = [];
+  for (const item of updates) {
+    const need = typeof item === "string" ? prior.get(item) : item;
+    if (need) needs.push(need);
+    else issues.push("只能用上一轮已经核对过的需求编号。新需求和变更须写完整内容。");
+  }
+  return { needs, issues };
+}
+
 export function changesSince(brief: Brief, trip: Conversation, previous: Brief) {
   const issues: string[] = [];
   const changes: Change[] = [];
@@ -365,7 +380,7 @@ function copiedHorizon(need: Need, brief: Brief) {
   if (length.test(quote)) return false;
   const tripLength = new RegExp(
     n +
-      String.raw`\s*(?:天(?:内|的?(?:往返|行程|旅行|全程|自驾游|旅程|出行|假期))|日游|[- ]days?\s+(?:trip|journey|itinerary)\b)`,
+      String.raw`\s*(?:天(?:内|[\p{Script=Han}]{0,6}(?:往返|行程|旅行|全程|自驾游|旅程|出行|假期))|日游|[- ]days?\s+(?:trip|journey|itinerary)\b)`,
     "iu",
   );
   return tripLength.test(wording);

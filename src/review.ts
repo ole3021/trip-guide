@@ -5,7 +5,7 @@ import type { Conversation } from "./decisions.ts";
 import { clockText, pricesMatch, reservationRule, transportSchedule } from "./evidence.ts";
 import { privateLabel, publicTextIssues } from "./public.ts";
 import { approvedCopy } from "./edition.ts";
-import { indexResearch, loadResearch, readIds } from "./research-tools.ts";
+import { evidenceIndex, indexResearch, loadResearch, readIds } from "./research-tools.ts";
 import { corroborates, routeSourceIds, timetable } from "./route.ts";
 import { canReview, prepareValidation } from "./validation.ts";
 
@@ -183,11 +183,15 @@ export const review = code({
       ...report.issues.map((issue) => issue.reason),
       ...unread.map((id) => id + " 引用前须在本轮用 readEvidence 核实原文"),
     ];
+    // The revising author may still have a final read left. Preserve only
+    // current, unspent leads here, outside the independent audit packet.
+    const { hits } = await evidenceIndex(context);
     return {
       draft,
       issues,
       findings: report.issues,
-      research: indexResearch(research),
+      calculation: report.timelines ?? report.totals,
+      research: { ...indexResearch(research), ...(hits && { hits }) },
       packet:
         !unread.length && canReview(report)
           ? auditInput(trip, candidate, approved && approvedCopy(approved))

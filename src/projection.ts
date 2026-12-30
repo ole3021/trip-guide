@@ -2,6 +2,8 @@ import type { Guide, Review } from "./contract.ts";
 import { bookingParty } from "./commitments.ts";
 import { closingEntry, statedHours } from "./evidence.ts";
 import { routeAdvice, routeFacts, routeSourceIds } from "./route.ts";
+import { readerFindings } from "./reader.ts";
+import type { RouteTotals } from "./schedule.ts";
 
 export function visitIdea(idea: string, reservedEvidence?: string) {
   const party = reservedEvidence && bookingParty(reservedEvidence);
@@ -9,6 +11,31 @@ export function visitIdea(idea: string, reservedEvidence?: string) {
 }
 
 export function projectGuide(review: Review): Omit<Guide, "version"> {
+  return review.draft.routes?.length ? checkedProjection(review).guide : baseGuide(review);
+}
+
+export function checkedProjection(review: Review, totals?: RouteTotals[]) {
+  const guide = baseGuide(review);
+  const { draft, brief } = review;
+  const routes = draft.routes;
+  const findings = readerFindings(
+    guide,
+    brief.limits,
+    totals,
+    routes,
+    routes?.length
+      ? (budgets) => {
+          for (const g of guide.groups) {
+            const route = routes.find((r) => r.groupId === g.id);
+            if (route) g.advice += "\n" + routeAdvice(route, draft, budgets.get(g.id));
+          }
+        }
+      : undefined,
+  );
+  return { guide, findings };
+}
+
+function baseGuide(review: Review): Omit<Guide, "version"> {
   const { brief, research, draft } = review;
   const { routes, ...content } = draft;
   const traffic = routeFacts(draft);
@@ -27,14 +54,10 @@ export function projectGuide(review: Review): Omit<Guide, "version"> {
       const point = Object.hasOwn(review.points ?? {}, id) ? review.points![id] : undefined;
       return point ? { ...place, point } : place;
     }),
-    groups: draft.groups.map((g) => {
-      const route = routes?.find((r) => r.groupId === g.id);
-      return {
-        ...g,
-        advice: route ? g.advice + "\n" + routeAdvice(route, draft) : g.advice,
-        unordered: brief.mode === "free" || !!g.unordered,
-      };
-    }),
+    groups: draft.groups.map((g) => ({
+      ...g,
+      unordered: brief.mode === "free" || !!g.unordered,
+    })),
     activities: draft.activities.map((a) => ({
       ...a,
       facts: a.facts

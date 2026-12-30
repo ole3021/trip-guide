@@ -2,8 +2,7 @@ import { finding, indexById, reasons, reporter } from "./findings.ts";
 import { minutes, type RouteTotals } from "./schedule.ts";
 import type { EditorialReview, Review } from "./contract.ts";
 import { reviewAdvice } from "./editorial.ts";
-import { readerFindings } from "./reader.ts";
-import { projectGuide } from "./projection.ts";
+import { checkedProjection } from "./projection.ts";
 import { modeLimitFindings } from "./budgets.ts";
 import { routeFindings } from "./route.ts";
 import { checkCalendar } from "./calendar.ts";
@@ -237,7 +236,7 @@ function guideFindings(review: Review, totals?: RouteTotals[]) {
   }
   routeFindings(review, sources, issues);
   issues.push(...modeLimitFindings(brief, draft.groups, draft.routes ?? []));
-  issues.push(...readerFindings(projectGuide(review), brief.limits, totals, draft.routes));
+  issues.push(...checkedProjection(review, totals).findings);
   if (!brief.fixed.every((f) => safeText(f.name)))
     issue("public_text", "已定事项含私人信息、链接或嵌入内容，需移除", ["brief"]);
   return issues;
